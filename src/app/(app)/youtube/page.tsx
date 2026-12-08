@@ -9,6 +9,7 @@ import {
   Download,
   ExternalLink,
   FileText,
+  FileVideo,
   ListChecks,
   Pencil,
   PlaySquare,
@@ -38,6 +39,7 @@ interface VideoYT {
   estatus: Estatus;
   origen: Origen | string;
   guion_url: string | null;
+  archivo_url: string | null;
   video_url: string | null;
 }
 
@@ -95,6 +97,7 @@ interface Formulario {
   origen: string;
   estatus: Estatus;
   guion_url: string;
+  archivo_url: string;
   video_url: string;
 }
 
@@ -197,6 +200,7 @@ export default function YoutubePage() {
       origen: "Cuota Dic",
       estatus: "Programado",
       guion_url: "",
+      archivo_url: "",
       video_url: "",
     });
   }
@@ -210,6 +214,7 @@ export default function YoutubePage() {
       origen: v.origen,
       estatus: v.estatus,
       guion_url: v.guion_url ?? "",
+      archivo_url: v.archivo_url ?? "",
       video_url: v.video_url ?? "",
     });
   }
@@ -226,6 +231,7 @@ export default function YoutubePage() {
       origen: form.origen,
       estatus: form.estatus,
       guion_url: form.guion_url.trim() || null,
+      archivo_url: form.archivo_url.trim() || null,
       video_url: form.video_url.trim() || null,
     };
     if (form.id) {
@@ -254,10 +260,10 @@ export default function YoutubePage() {
 
   function exportarCSV() {
     const q = (x: unknown) => `"${String(x ?? "").replace(/"/g, '""')}"`;
-    const encabezados = ["Fecha", "Canal", "Titulo", "Origen", "Estatus", "Enlace_Guion", "Enlace_Video"];
+    const encabezados = ["Fecha", "Canal", "Titulo", "Origen", "Estatus", "Enlace_Guion", "Enlace_Archivo", "Enlace_Video"];
     const filas = [...videos]
       .sort((a, b) => a.dia - b.dia)
-      .map((v) => [`${v.dia}/${MES}/${ANIO}`, q(v.canal), q(v.titulo), q(v.origen), q(v.estatus), q(v.guion_url), q(v.video_url)]);
+      .map((v) => [`${v.dia}/${MES}/${ANIO}`, q(v.canal), q(v.titulo), q(v.origen), q(v.estatus), q(v.guion_url), q(v.archivo_url), q(v.video_url)]);
     const csv = "﻿" + [encabezados.join(","), ...filas.map((f) => f.join(","))].join("\n");
     const url = URL.createObjectURL(new Blob([csv], { type: "text/csv;charset=utf-8" }));
     const a = document.createElement("a");
@@ -278,13 +284,19 @@ export default function YoutubePage() {
 
   const enlacesMini = (v: VideoYT) => {
     const g = urlSegura(v.guion_url);
+    const arc = urlSegura(v.archivo_url);
     const vid = urlSegura(v.video_url);
-    if (!g && !vid) return null;
+    if (!g && !arc && !vid) return null;
     return (
       <span className="flex shrink-0 items-center gap-1">
         {g && (
           <a href={g} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()} title="Abrir Guión" className="hover:opacity-75">
             <FileText className="h-3 w-3" />
+          </a>
+        )}
+        {arc && (
+          <a href={arc} target="_blank" rel="noopener noreferrer" onClick={(e) => e.stopPropagation()} title="Abrir Archivo de Video" className="hover:opacity-75">
+            <FileVideo className="h-3 w-3" />
           </a>
         )}
         {vid && (
@@ -553,6 +565,7 @@ export default function YoutubePage() {
                       const st = estiloEstatus(v.estatus);
                       const color = CANALES[v.canal]?.color ?? "bg-slate-100 text-slate-800";
                       const g = urlSegura(v.guion_url);
+                      const arc = urlSegura(v.archivo_url);
                       const vid = urlSegura(v.video_url);
                       return (
                         <tr key={v.id} className="transition hover:bg-slate-50/80">
@@ -565,11 +578,16 @@ export default function YoutubePage() {
                           <td className="px-4 py-3 text-xs font-medium text-slate-800 sm:text-sm">
                             <div className="flex flex-col gap-1">
                               <span>{v.titulo}</span>
-                              {(g || vid) && (
+                              {(g || arc || vid) && (
                                 <div className="flex items-center gap-2 text-[11px]">
                                   {g && (
                                     <a href={g} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 font-medium text-blue-600 hover:underline">
                                       <FileText className="h-3 w-3" /> Guión
+                                    </a>
+                                  )}
+                                  {arc && (
+                                    <a href={arc} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 font-medium text-violet-600 hover:underline">
+                                      <FileVideo className="h-3 w-3" /> Archivo
                                     </a>
                                   )}
                                   {vid && (
@@ -666,6 +684,9 @@ export default function YoutubePage() {
               </Campo>
               <Campo etiqueta="Enlace del Guión (Google Docs / Drive)">
                 <EnlaceInput valor={form.guion_url} onChange={(v) => setForm({ ...form, guion_url: v })} placeholder="https://docs.google.com/..." hover="hover:text-blue-600" />
+              </Campo>
+              <Campo etiqueta="Enlace del Archivo de Video (Drive / WeTransfer)">
+                <EnlaceInput valor={form.archivo_url} onChange={(v) => setForm({ ...form, archivo_url: v })} placeholder="https://drive.google.com/..." hover="hover:text-violet-600" />
               </Campo>
               <Campo etiqueta="Enlace Final del Video (YouTube / Studio)">
                 <EnlaceInput valor={form.video_url} onChange={(v) => setForm({ ...form, video_url: v })} placeholder="https://youtu.be/..." hover="hover:text-red-600" />
