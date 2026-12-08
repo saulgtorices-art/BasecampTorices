@@ -14,6 +14,7 @@ import {
   Ticket,
   Network,
   Trash2,
+  PlaySquare,
 } from "lucide-react";
 import clsx from "clsx";
 import type { Miembro } from "@/types/db";
@@ -30,6 +31,7 @@ const NAV = [
   { href: "/tickets", texto: "Tickets", icono: Ticket },
   { href: "/responsables", texto: "Por responsable", icono: UsersRound },
   { href: "/dashboard", texto: "Dashboard", icono: LayoutDashboard },
+  { href: "/youtube", texto: "YouTube", icono: PlaySquare },
 ];
 
 // Solo coordinadores (admin): dashboard de su célula.
