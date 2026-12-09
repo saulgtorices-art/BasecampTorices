@@ -201,5 +201,6 @@ export interface ComentarioTicket {
   miembro_id: string | null;
   texto: string;
   adjuntos: AdjuntoComentario[];
+  editado_at: string | null;
   created_at: string;
 }
