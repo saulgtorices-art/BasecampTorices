@@ -1,16 +1,37 @@
 "use client";
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
-import { ArrowRightCircle, Ban, CheckCircle2, ExternalLink, FileText, Hand, Loader2, Send, Trash2, X } from "lucide-react";
+import { ArrowRightCircle, Ban, CheckCircle2, ExternalLink, FileText, Hand, Loader2, Paperclip, Send, Trash2, X } from "lucide-react";
 import { supabaseNavegador } from "@/lib/supabase/client";
 import { useDatos } from "@/components/datos/DatosProvider";
 import Avatar from "@/components/ui/Avatar";
 import { COLOR_ESTATUS, COLOR_PRIORIDAD, formatoFechaHora } from "@/lib/ui";
-import { PRIORIDADES, type ComentarioTicket, type Prioridad, type Ticket } from "@/types/db";
+import { PRIORIDADES, type AdjuntoComentario, type ComentarioTicket, type Prioridad, type Ticket } from "@/types/db";
 import { COLOR_ESTADO, estadoSla, estaAbierto, folio } from "./util";
 
-const esImagen = (m: string | null) => !!m && m.startsWith("image/");
+const esImagen = (m: string | null | undefined) => !!m && m.startsWith("image/");
+const MAX_BYTES = 50 * 1024 * 1024;
+const MAX_ARCHIVOS = 10;
+
+function nombreSeguro(nombre: string) {
+  return (
+    nombre
+      .normalize("NFD")
+      .replace(/[\u0300-\u036f]/g, "")
+      .replace(/[^a-zA-Z0-9._-]+/g, "-")
+      .replace(/-+/g, "-")
+      .slice(-120) || "archivo"
+  );
+}
+
+/** Las capturas pegadas llegan como "image.png": les damos un nombre útil. */
+function nombrarCaptura(f: File) {
+  if (f.name && f.name !== "image.png" && f.name !== "blob") return f;
+  const ext = (f.type.split("/")[1] || "png").replace("jpeg", "jpg");
+  const sello = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
+  return new File([f], `captura-${sello}.${ext}`, { type: f.type });
+}
 
 export default function DetalleTicket({ ticket, onCerrar }: { ticket: Ticket; onCerrar: () => void }) {
   const supabase = supabaseNavegador();
@@ -36,6 +57,12 @@ export default function DetalleTicket({ ticket, onCerrar }: { ticket: Ticket; on
       : "",
   });
   const [ocupado, setOcupado] = useState(false);
+  const [pendientes, setPendientes] = useState<{ archivo: File; vista: string | null }[]>([]);
+  const [enviando, setEnviando] = useState(false);
+  const [arrastrando, setArrastrando] = useState(false);
+  const [visor, setVisor] = useState<string | null>(null);
+  const textoRef = useRef<HTMLTextAreaElement>(null);
+  const archivoRef = useRef<HTMLInputElement>(null);
 
   // Evidencias
   useEffect(() => {
@@ -45,11 +72,45 @@ export default function DetalleTicket({ ticket, onCerrar }: { ticket: Ticket; on
       .from("adjuntos")
       .createSignedUrls(rutas, 3600)
       .then(({ data }) => {
-        const m: Record<string, string> = {};
-        for (const d of data ?? []) if (d.path && d.signedUrl) m[d.path] = d.signedUrl;
-        setUrls(m);
+        setUrls((u) => {
+          const m = { ...u };
+          for (const d of data ?? []) if (d.path && d.signedUrl) m[d.path] = d.signedUrl;
+          return m;
+        });
       });
   }, [ticket.adjuntos, supabase]);
+
+  // URLs firmadas de las capturas de la conversación
+  useEffect(() => {
+    const faltan = comentarios.flatMap((c) => (c.adjuntos ?? []).map((a) => a.ruta)).filter((r) => !urls[r]);
+    if (!faltan.length) return;
+    supabase.storage
+      .from("adjuntos")
+      .createSignedUrls(faltan, 3600)
+      .then(({ data }) => {
+        if (!data) return;
+        setUrls((u) => {
+          const n = { ...u };
+          for (const d of data) if (d.path && d.signedUrl) n[d.path] = d.signedUrl;
+          return n;
+        });
+      });
+  }, [comentarios, urls, supabase]);
+
+  // Libera las vistas previas locales al cerrar
+  useEffect(
+    () => () => pendientes.forEach((p) => p.vista && URL.revokeObjectURL(p.vista)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [],
+  );
+
+  // Esc cierra el visor
+  useEffect(() => {
+    if (!visor) return;
+    const f = (e: KeyboardEvent) => e.key === "Escape" && setVisor(null);
+    window.addEventListener("keydown", f);
+    return () => window.removeEventListener("keydown", f);
+  }, [visor]);
 
   // Conversación en vivo
   useEffect(() => {
@@ -106,12 +167,65 @@ export default function DetalleTicket({ ticket, onCerrar }: { ticket: Ticket; on
     }
   }
 
+  function agregarArchivos(lista: FileList | File[]) {
+    const nuevos = Array.from(lista)
+      .filter((f) => {
+        if (f.size > MAX_BYTES) {
+          avisar(`"${f.name}" pesa más de 50 MB.`);
+          return false;
+        }
+        return true;
+      })
+      .map(nombrarCaptura);
+    setPendientes((p) =>
+      [...p, ...nuevos.map((archivo) => ({ archivo, vista: esImagen(archivo.type) ? URL.createObjectURL(archivo) : null }))].slice(
+        0,
+        MAX_ARCHIVOS,
+      ),
+    );
+    textoRef.current?.focus();
+  }
+
+  function quitarPendiente(i: number) {
+    setPendientes((p) => {
+      const q = p.slice();
+      const [x] = q.splice(i, 1);
+      if (x?.vista) URL.revokeObjectURL(x.vista);
+      return q;
+    });
+  }
+
   async function comentar() {
     const t = texto.trim();
-    if (!t) return;
-    const { error } = await supabase.from("comentarios_ticket").insert({ ticket_id: ticket.id, miembro_id: yo.id, texto: t });
-    if (error) return avisar(error.message);
+    if ((!t && pendientes.length === 0) || enviando) return;
+    setEnviando(true);
+
+    const subidos: AdjuntoComentario[] = [];
+    for (const { archivo } of pendientes) {
+      const ruta = `tickets/${ticket.id}/comentarios/${crypto.randomUUID()}-${nombreSeguro(archivo.name)}`;
+      const { error } = await supabase.storage.from("adjuntos").upload(ruta, archivo, { contentType: archivo.type || undefined });
+      if (error) {
+        avisar(`No se pudo subir "${archivo.name}": ${error.message}`);
+        continue;
+      }
+      subidos.push({ ruta, nombre: archivo.name, mime: archivo.type || null, tamano: archivo.size });
+    }
+    if (!t && subidos.length === 0) {
+      setEnviando(false);
+      return;
+    }
+
+    const { error } = await supabase
+      .from("comentarios_ticket")
+      .insert({ ticket_id: ticket.id, miembro_id: yo.id, texto: t, adjuntos: subidos });
+    setEnviando(false);
+    if (error) {
+      if (subidos.length) await supabase.storage.from("adjuntos").remove(subidos.map((s) => s.ruta));
+      return avisar(error.message);
+    }
     setTexto("");
+    pendientes.forEach((p) => p.vista && URL.revokeObjectURL(p.vista));
+    setPendientes([]);
   }
 
   async function borrarTicket() {
@@ -120,6 +234,8 @@ export default function DetalleTicket({ ticket, onCerrar }: { ticket: Ticket; on
     if (error) return avisar(error.message);
     if (ticket.adjuntos?.length && !ticket.tarea_id)
       await supabase.storage.from("adjuntos").remove(ticket.adjuntos.map((a) => a.ruta));
+    const capturas = comentarios.flatMap((c) => (c.adjuntos ?? []).map((a) => a.ruta));
+    if (capturas.length) await supabase.storage.from("adjuntos").remove(capturas);
     onCerrar();
   }
 
@@ -129,7 +245,28 @@ export default function DetalleTicket({ ticket, onCerrar }: { ticket: Ticket; on
   return (
     <>
       <div className="fixed inset-0 z-40 bg-slate-900/10" onClick={onCerrar} />
-      <aside className="fixed top-0 right-0 bottom-0 z-50 flex w-full max-w-xl flex-col border-l border-slate-200 bg-white shadow-2xl">
+      <aside
+        className="fixed top-0 right-0 bottom-0 z-50 flex w-full max-w-xl flex-col border-l border-slate-200 bg-white shadow-2xl"
+        onDragOver={(e) => {
+          if (e.dataTransfer.types.includes("Files")) {
+            e.preventDefault();
+            setArrastrando(true);
+          }
+        }}
+        onDragLeave={(e) => {
+          if (!e.currentTarget.contains(e.relatedTarget as Node)) setArrastrando(false);
+        }}
+        onDrop={(e) => {
+          e.preventDefault();
+          setArrastrando(false);
+          if (e.dataTransfer.files.length) agregarArchivos(e.dataTransfer.files);
+        }}
+      >
+        {arrastrando && (
+          <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center border-2 border-dashed border-marca-500 bg-marca-50/90 text-sm font-medium text-marca-700">
+            Suelta para adjuntar la captura al mensaje
+          </div>
+        )}
         <header className="flex items-start gap-2 border-b border-slate-100 p-4">
           <div className="min-w-0 flex-1">
             <div className="mb-1 flex flex-wrap items-center gap-2 text-xs">
@@ -389,10 +526,10 @@ export default function DetalleTicket({ ticket, onCerrar }: { ticket: Ticket; on
               <div className="grid grid-cols-3 gap-2">
                 {ticket.adjuntos.map((a) =>
                   esImagen(a.mime) && urls[a.ruta] ? (
-                    <a key={a.ruta} href={urls[a.ruta]} target="_blank" rel="noreferrer">
+                    <button key={a.ruta} onClick={() => setVisor(urls[a.ruta]!)} title={a.nombre}>
                       {/* eslint-disable-next-line @next/next/no-img-element */}
-                      <img src={urls[a.ruta]} alt={a.nombre} className="h-24 w-full rounded-lg border border-slate-200 object-cover" />
-                    </a>
+                      <img src={urls[a.ruta]} alt={a.nombre} className="h-24 w-full cursor-zoom-in rounded-lg border border-slate-200 object-cover" />
+                    </button>
                   ) : (
                     <a
                       key={a.ruta}
@@ -413,7 +550,9 @@ export default function DetalleTicket({ ticket, onCerrar }: { ticket: Ticket; on
           {/* Conversación */}
           <div className="etiqueta">Conversación</div>
           <ul className="mb-3 flex flex-col gap-2">
-            {comentarios.length === 0 && <li className="text-sm text-slate-400">Sin mensajes. Pregunta o aclara algo aquí.</li>}
+            {comentarios.length === 0 && (
+              <li className="text-sm text-slate-400">Sin mensajes. Pregunta, aclara o pega una captura (Ctrl+V) aquí.</li>
+            )}
             {comentarios.map((c) => {
               const autor = c.miembro_id ? miembroPorId.get(c.miembro_id) : null;
               return (
@@ -423,32 +562,137 @@ export default function DetalleTicket({ ticket, onCerrar }: { ticket: Ticket; on
                     <div className="text-xs text-slate-500">
                       <b className="text-slate-700">{autor?.nombre ?? "—"}</b> · {formatoFechaHora(c.created_at)}
                     </div>
-                    <p className="text-sm whitespace-pre-wrap break-words">{c.texto}</p>
+                    {(c.adjuntos ?? []).some((a) => esImagen(a.mime)) && (
+                      <div className="my-1.5 flex flex-col gap-1.5">
+                        {c.adjuntos
+                          .filter((a) => esImagen(a.mime))
+                          .map((a) =>
+                            urls[a.ruta] ? (
+                              <button key={a.ruta} onClick={() => setVisor(urls[a.ruta]!)} title={a.nombre} className="block text-left">
+                                {/* eslint-disable-next-line @next/next/no-img-element */}
+                                <img
+                                  src={urls[a.ruta]}
+                                  alt={a.nombre}
+                                  className="max-h-80 max-w-full cursor-zoom-in rounded-lg border border-slate-200 bg-white object-contain"
+                                />
+                              </button>
+                            ) : (
+                              <div key={a.ruta} className="flex h-32 items-center justify-center rounded-lg bg-white">
+                                <Loader2 size={18} className="animate-spin text-slate-400" />
+                              </div>
+                            ),
+                          )}
+                      </div>
+                    )}
+                    {(c.adjuntos ?? [])
+                      .filter((a) => !esImagen(a.mime))
+                      .map((a) => (
+                        <a
+                          key={a.ruta}
+                          href={urls[a.ruta]}
+                          target="_blank"
+                          rel="noreferrer"
+                          className="my-1 flex items-center gap-2 rounded-lg bg-white px-2 py-1.5 text-sm hover:bg-slate-100"
+                        >
+                          <FileText size={15} className="shrink-0 text-slate-500" />
+                          <span className="min-w-0 flex-1 truncate">{a.nombre}</span>
+                        </a>
+                      ))}
+                    {c.texto && <p className="text-sm whitespace-pre-wrap break-words">{c.texto}</p>}
                   </div>
                 </li>
               );
             })}
           </ul>
-          <div className="flex gap-2">
+          {pendientes.length > 0 && (
+            <div className="mb-2 flex flex-wrap gap-2">
+              {pendientes.map((p, i) => (
+                <div key={i} className="relative">
+                  {p.vista ? (
+                    // eslint-disable-next-line @next/next/no-img-element
+                    <img src={p.vista} alt={p.archivo.name} className="h-16 w-16 rounded-md border border-slate-200 object-cover" />
+                  ) : (
+                    <div className="flex h-16 w-28 flex-col justify-center rounded-md border border-slate-200 bg-slate-50 px-2 text-xs">
+                      <FileText size={14} className="mb-1 text-slate-500" />
+                      <span className="truncate">{p.archivo.name}</span>
+                    </div>
+                  )}
+                  <button
+                    onClick={() => quitarPendiente(i)}
+                    className="absolute -top-1.5 -right-1.5 rounded-full bg-slate-700 p-0.5 text-white hover:bg-red-600"
+                    title="Quitar"
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+          <div className="flex items-end gap-2">
+            <button
+              title="Adjuntar captura o archivo"
+              onClick={() => archivoRef.current?.click()}
+              className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+            >
+              <Paperclip size={18} />
+            </button>
+            <input
+              ref={archivoRef}
+              type="file"
+              multiple
+              hidden
+              onChange={(e) => {
+                if (e.target.files?.length) agregarArchivos(e.target.files);
+                e.target.value = "";
+              }}
+            />
             <textarea
-              rows={1}
+              ref={textoRef}
+              rows={Math.min(6, Math.max(1, texto.split("\n").length))}
+              onPaste={(e) => {
+                if (e.clipboardData.files.length) {
+                  e.preventDefault();
+                  agregarArchivos(e.clipboardData.files);
+                }
+              }}
               value={texto}
               onChange={(e) => setTexto(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey) {
+                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
                   e.preventDefault();
                   comentar();
                 }
               }}
-              placeholder="Escribe un mensaje… (Enter envía)"
+              placeholder="Escribe un mensaje… · pega capturas con Ctrl+V"
               className="campo resize-none"
             />
-            <button onClick={comentar} disabled={!texto.trim()} className="btn-primario">
-              <Send size={15} />
+            <button onClick={comentar} disabled={(!texto.trim() && pendientes.length === 0) || enviando} className="btn-primario">
+              {enviando ? <Loader2 size={15} className="animate-spin" /> : <Send size={15} />}
             </button>
           </div>
+          <p className="mt-1 text-[11px] text-slate-400">Enter envía · Shift+Enter nueva línea · arrastra o pega capturas</p>
         </div>
       </aside>
+
+      {visor && (
+        <div className="fixed inset-0 z-[60] flex items-center justify-center bg-slate-900/80 p-6" onClick={() => setVisor(null)}>
+          {/* eslint-disable-next-line @next/next/no-img-element */}
+          <img src={visor} alt="Captura" className="max-h-full max-w-full rounded-lg shadow-2xl" onClick={(e) => e.stopPropagation()} />
+          <a
+            href={visor}
+            target="_blank"
+            rel="noreferrer"
+            onClick={(e) => e.stopPropagation()}
+            className="absolute top-4 right-16 rounded-full bg-white/90 p-2 text-slate-700 hover:bg-white"
+            title="Abrir original"
+          >
+            <ExternalLink size={18} />
+          </a>
+          <button className="absolute top-4 right-4 rounded-full bg-white/90 p-2 text-slate-700 hover:bg-white" title="Cerrar (Esc)">
+            <X size={18} />
+          </button>
+        </div>
+      )}
     </>
   );
 }
