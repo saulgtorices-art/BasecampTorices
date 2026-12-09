@@ -2,12 +2,20 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
-import { ArrowRightCircle, Ban, CheckCircle2, ExternalLink, FileText, Hand, Loader2, Paperclip, Send, Trash2, X } from "lucide-react";
+import { ArrowRightCircle, Ban, Check, CheckCircle2, ExternalLink, FileText, Hand, Loader2, Paperclip, Pencil, Plus, Send, Trash2, X } from "lucide-react";
 import { supabaseNavegador } from "@/lib/supabase/client";
 import { useDatos } from "@/components/datos/DatosProvider";
 import Avatar from "@/components/ui/Avatar";
 import { COLOR_ESTATUS, COLOR_PRIORIDAD, formatoFechaHora } from "@/lib/ui";
-import { PRIORIDADES, type AdjuntoComentario, type ComentarioTicket, type Prioridad, type Ticket } from "@/types/db";
+import {
+  CATEGORIAS_TICKET,
+  PRIORIDADES,
+  type AdjuntoComentario,
+  type CategoriaTicket,
+  type ComentarioTicket,
+  type Prioridad,
+  type Ticket,
+} from "@/types/db";
 import { COLOR_ESTADO, estadoSla, estaAbierto, folio } from "./util";
 
 const esImagen = (m: string | null | undefined) => !!m && m.startsWith("image/");
@@ -63,6 +71,17 @@ export default function DetalleTicket({ ticket, onCerrar }: { ticket: Ticket; on
   const [visor, setVisor] = useState<string | null>(null);
   const textoRef = useRef<HTMLTextAreaElement>(null);
   const archivoRef = useRef<HTMLInputElement>(null);
+
+  // Edición del ticket
+  const puedeEditar = esAdmin || soyAsignado || soySolicitante;
+  const [editando, setEditando] = useState(false);
+  const [form, setForm] = useState({ titulo: "", descripcion: "", categoria: "Soporte" as CategoriaTicket, cliente: "" });
+  const [quitarEvid, setQuitarEvid] = useState<string[]>([]);
+  const [nuevasEvid, setNuevasEvid] = useState<{ archivo: File; vista: string | null }[]>([]);
+  const evidRef = useRef<HTMLInputElement>(null);
+
+  // Edición de mensajes
+  const [editMsg, setEditMsg] = useState<{ id: string; texto: string } | null>(null);
 
   // Evidencias
   useEffect(() => {
@@ -195,6 +214,95 @@ export default function DetalleTicket({ ticket, onCerrar }: { ticket: Ticket; on
     });
   }
 
+  function empezarEdicion() {
+    setForm({
+      titulo: ticket.titulo,
+      descripcion: ticket.descripcion ?? "",
+      categoria: ticket.categoria,
+      cliente: ticket.cliente_id ?? "",
+    });
+    setQuitarEvid([]);
+    setNuevasEvid([]);
+    setModo("normal");
+    setEditando(true);
+  }
+
+  function cancelarEdicion() {
+    nuevasEvid.forEach((p) => p.vista && URL.revokeObjectURL(p.vista));
+    setNuevasEvid([]);
+    setQuitarEvid([]);
+    setEditando(false);
+  }
+
+  function agregarEvidencias(lista: FileList | File[]) {
+    const nuevos = Array.from(lista)
+      .filter((f) => {
+        if (f.size > MAX_BYTES) {
+          avisar(`"${f.name}" pesa más de 50 MB.`);
+          return false;
+        }
+        return true;
+      })
+      .map(nombrarCaptura);
+    setNuevasEvid((p) => [...p, ...nuevos.map((archivo) => ({ archivo, vista: esImagen(archivo.type) ? URL.createObjectURL(archivo) : null }))]);
+  }
+
+  async function guardarEdicion() {
+    const titulo = form.titulo.trim();
+    if (!titulo) return avisar("El título no puede quedar vacío.");
+    setOcupado(true);
+
+    const subidas: AdjuntoComentario[] = [];
+    for (const { archivo } of nuevasEvid) {
+      const ruta = `tickets/${ticket.id}/${crypto.randomUUID()}-${nombreSeguro(archivo.name)}`;
+      const { error } = await supabase.storage.from("adjuntos").upload(ruta, archivo, { contentType: archivo.type || undefined });
+      if (error) {
+        avisar(`No se pudo subir "${archivo.name}": ${error.message}`);
+        continue;
+      }
+      subidas.push({ ruta, nombre: archivo.name, mime: archivo.type || null, tamano: archivo.size });
+    }
+
+    const adjuntos = [...(ticket.adjuntos ?? []).filter((a) => !quitarEvid.includes(a.ruta)), ...subidas];
+    const ok = await actualizar({
+      titulo,
+      descripcion: form.descripcion.trim(),
+      categoria: form.categoria,
+      cliente_id: form.cliente || null,
+      adjuntos,
+    });
+    setOcupado(false);
+
+    if (!ok) {
+      if (subidas.length) await supabase.storage.from("adjuntos").remove(subidas.map((s) => s.ruta));
+      return;
+    }
+    // Si ya es tarea, la tarea comparte esos archivos: no se borran del bucket.
+    if (quitarEvid.length && !ticket.tarea_id) await supabase.storage.from("adjuntos").remove(quitarEvid);
+    nuevasEvid.forEach((p) => p.vista && URL.revokeObjectURL(p.vista));
+    setNuevasEvid([]);
+    setQuitarEvid([]);
+    setEditando(false);
+    avisar("Ticket actualizado", "ok");
+  }
+
+  async function guardarMensaje() {
+    if (!editMsg) return;
+    const t = editMsg.texto.trim();
+    const original = comentarios.find((c) => c.id === editMsg.id);
+    if (!t && !original?.adjuntos?.length) return avisar("El mensaje no puede quedar vacío.");
+    const { error } = await supabase.from("comentarios_ticket").update({ texto: t }).eq("id", editMsg.id);
+    if (error) return avisar(error.message);
+    setEditMsg(null);
+  }
+
+  async function borrarMensaje(c: ComentarioTicket) {
+    if (!confirm("¿Borrar este mensaje?")) return;
+    const { error, count } = await supabase.from("comentarios_ticket").delete({ count: "exact" }).eq("id", c.id);
+    if (error || count === 0) return avisar(error?.message ?? "No tienes permiso para borrar este mensaje.");
+    if (c.adjuntos?.length) await supabase.storage.from("adjuntos").remove(c.adjuntos.map((a) => a.ruta));
+  }
+
   async function comentar() {
     const t = texto.trim();
     if ((!t && pendientes.length === 0) || enviando) return;
@@ -259,12 +367,12 @@ export default function DetalleTicket({ ticket, onCerrar }: { ticket: Ticket; on
         onDrop={(e) => {
           e.preventDefault();
           setArrastrando(false);
-          if (e.dataTransfer.files.length) agregarArchivos(e.dataTransfer.files);
+          if (e.dataTransfer.files.length) (editando ? agregarEvidencias : agregarArchivos)(e.dataTransfer.files);
         }}
       >
         {arrastrando && (
           <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center border-2 border-dashed border-marca-500 bg-marca-50/90 text-sm font-medium text-marca-700">
-            Suelta para adjuntar la captura al mensaje
+            {editando ? "Suelta para agregar a las evidencias" : "Suelta para adjuntar la captura al mensaje"}
           </div>
         )}
         <header className="flex items-start gap-2 border-b border-slate-100 p-4">
@@ -287,6 +395,11 @@ export default function DetalleTicket({ ticket, onCerrar }: { ticket: Ticket; on
             </div>
             <h2 className="text-lg leading-snug font-semibold">{ticket.titulo}</h2>
           </div>
+          {puedeEditar && !editando && (
+            <button onClick={empezarEdicion} title="Editar ticket" className="rounded p-2 text-slate-400 hover:bg-slate-100 hover:text-slate-700">
+              <Pencil size={18} />
+            </button>
+          )}
           {esAdmin && (
             <button onClick={borrarTicket} title="Borrar ticket" className="rounded p-2 text-slate-400 hover:bg-red-50 hover:text-red-600">
               <Trash2 size={18} />
@@ -513,14 +626,145 @@ export default function DetalleTicket({ ticket, onCerrar }: { ticket: Ticket; on
             <dd>{ticket.cliente_id ? (clientePorId.get(ticket.cliente_id)?.nombre ?? "—") : "Interno"}</dd>
           </dl>
 
-          {ticket.descripcion && (
+          {editando && (
+            <div className="mb-5 rounded-lg border border-marca-500 bg-marca-50/40 p-3">
+              <div className="mb-2 text-sm font-semibold">Editar ticket</div>
+              <label className="etiqueta">Título *</label>
+              <input
+                value={form.titulo}
+                onChange={(e) => setForm({ ...form, titulo: e.target.value })}
+                className="campo mb-2"
+              />
+              <div className="mb-2 grid grid-cols-1 gap-2 sm:grid-cols-2">
+                <div>
+                  <label className="etiqueta">Categoría</label>
+                  <select
+                    value={form.categoria}
+                    onChange={(e) => setForm({ ...form, categoria: e.target.value as CategoriaTicket })}
+                    className="campo"
+                  >
+                    {CATEGORIAS_TICKET.map((c) => (
+                      <option key={c} value={c}>
+                        {c}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+                <div>
+                  <label className="etiqueta">Cliente</label>
+                  <select value={form.cliente} onChange={(e) => setForm({ ...form, cliente: e.target.value })} className="campo">
+                    <option value="">Interno</option>
+                    {clientes
+                      .filter((c) => c.activo || c.id === form.cliente)
+                      .map((c) => (
+                        <option key={c.id} value={c.id}>
+                          {c.nombre}
+                        </option>
+                      ))}
+                  </select>
+                </div>
+              </div>
+              <label className="etiqueta">Detalles</label>
+              <textarea
+                rows={6}
+                value={form.descripcion}
+                onChange={(e) => setForm({ ...form, descripcion: e.target.value })}
+                onPaste={(e) => {
+                  if (e.clipboardData.files.length) {
+                    e.preventDefault();
+                    agregarEvidencias(e.clipboardData.files);
+                  }
+                }}
+                className="campo mb-2 resize-y"
+                placeholder="Describe el pedido… (puedes pegar capturas aquí)"
+              />
+              <label className="etiqueta">Evidencias</label>
+              <div className="mb-2 flex flex-wrap gap-2">
+                {(ticket.adjuntos ?? [])
+                  .filter((a) => !quitarEvid.includes(a.ruta))
+                  .map((a) => (
+                    <div key={a.ruta} className="relative">
+                      {esImagen(a.mime) && urls[a.ruta] ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img src={urls[a.ruta]} alt={a.nombre} className="h-16 w-16 rounded-md border border-slate-200 object-cover" />
+                      ) : (
+                        <div className="flex h-16 w-28 flex-col justify-center rounded-md border border-slate-200 bg-white px-2 text-xs">
+                          <FileText size={14} className="mb-1 text-slate-500" />
+                          <span className="truncate">{a.nombre}</span>
+                        </div>
+                      )}
+                      <button
+                        onClick={() => setQuitarEvid((q) => [...q, a.ruta])}
+                        className="absolute -top-1.5 -right-1.5 rounded-full bg-slate-700 p-0.5 text-white hover:bg-red-600"
+                        title="Quitar evidencia"
+                      >
+                        <X size={11} />
+                      </button>
+                    </div>
+                  ))}
+                {nuevasEvid.map((p, i) => (
+                  <div key={`n${i}`} className="relative">
+                    {p.vista ? (
+                      // eslint-disable-next-line @next/next/no-img-element
+                      <img src={p.vista} alt={p.archivo.name} className="h-16 w-16 rounded-md border-2 border-marca-500 object-cover" />
+                    ) : (
+                      <div className="flex h-16 w-28 flex-col justify-center rounded-md border-2 border-marca-500 bg-white px-2 text-xs">
+                        <FileText size={14} className="mb-1 text-slate-500" />
+                        <span className="truncate">{p.archivo.name}</span>
+                      </div>
+                    )}
+                    <button
+                      onClick={() =>
+                        setNuevasEvid((q) => {
+                          const n = q.slice();
+                          const [x] = n.splice(i, 1);
+                          if (x?.vista) URL.revokeObjectURL(x.vista);
+                          return n;
+                        })
+                      }
+                      className="absolute -top-1.5 -right-1.5 rounded-full bg-slate-700 p-0.5 text-white hover:bg-red-600"
+                      title="Quitar"
+                    >
+                      <X size={11} />
+                    </button>
+                  </div>
+                ))}
+                <button
+                  onClick={() => evidRef.current?.click()}
+                  className="flex h-16 w-16 flex-col items-center justify-center rounded-md border border-dashed border-slate-300 bg-white text-[11px] text-slate-500 hover:border-marca-500 hover:text-marca-700"
+                >
+                  <Plus size={16} /> Agregar
+                </button>
+                <input
+                  ref={evidRef}
+                  type="file"
+                  multiple
+                  hidden
+                  onChange={(e) => {
+                    if (e.target.files?.length) agregarEvidencias(e.target.files);
+                    e.target.value = "";
+                  }}
+                />
+              </div>
+              <div className="flex justify-end gap-2">
+                <button onClick={cancelarEdicion} disabled={ocupado} className="btn-secundario">
+                  Cancelar
+                </button>
+                <button onClick={guardarEdicion} disabled={ocupado || !form.titulo.trim()} className="btn-primario">
+                  {ocupado ? <Loader2 size={14} className="animate-spin" /> : <Check size={15} />} Guardar cambios
+                </button>
+              </div>
+            </div>
+          )}
+
+          {!editando && ticket.descripcion && (
             <div className="mb-4">
               <div className="etiqueta">Detalles</div>
               <p className="text-sm whitespace-pre-wrap break-words">{ticket.descripcion}</p>
             </div>
           )}
 
-          {(ticket.adjuntos ?? []).length > 0 && (
+          {!editando && (ticket.adjuntos ?? []).length > 0 && (
             <div className="mb-5">
               <div className="etiqueta">Evidencias</div>
               <div className="grid grid-cols-3 gap-2">
@@ -555,12 +799,35 @@ export default function DetalleTicket({ ticket, onCerrar }: { ticket: Ticket; on
             )}
             {comentarios.map((c) => {
               const autor = c.miembro_id ? miembroPorId.get(c.miembro_id) : null;
+              const mio = c.miembro_id === yo.id;
+              const enEdicion = editMsg?.id === c.id;
               return (
-                <li key={c.id} className="flex gap-2">
+                <li key={c.id} className="group flex gap-2">
                   <Avatar nombre={autor?.nombre ?? "?"} foto={autor?.foto_url} tam={24} />
                   <div className="min-w-0 flex-1 rounded-lg bg-slate-50 px-3 py-1.5">
-                    <div className="text-xs text-slate-500">
-                      <b className="text-slate-700">{autor?.nombre ?? "—"}</b> · {formatoFechaHora(c.created_at)}
+                    <div className="flex items-center gap-1 text-xs text-slate-500">
+                      <span className="min-w-0 flex-1">
+                        <b className="text-slate-700">{autor?.nombre ?? "—"}</b> · {formatoFechaHora(c.created_at)}
+                        {c.editado_at && <span className="text-slate-400"> · editado</span>}
+                      </span>
+                      {!enEdicion && mio && (
+                        <button
+                          title="Editar mensaje"
+                          onClick={() => setEditMsg({ id: c.id, texto: c.texto })}
+                          className="rounded p-1 text-slate-400 opacity-0 transition group-hover:opacity-100 hover:bg-slate-200 hover:text-slate-700"
+                        >
+                          <Pencil size={13} />
+                        </button>
+                      )}
+                      {!enEdicion && (mio || esAdmin) && (
+                        <button
+                          title="Borrar mensaje"
+                          onClick={() => borrarMensaje(c)}
+                          className="rounded p-1 text-slate-400 opacity-0 transition group-hover:opacity-100 hover:bg-red-50 hover:text-red-600"
+                        >
+                          <Trash2 size={13} />
+                        </button>
+                      )}
                     </div>
                     {(c.adjuntos ?? []).some((a) => esImagen(a.mime)) && (
                       <div className="my-1.5 flex flex-col gap-1.5">
@@ -598,7 +865,34 @@ export default function DetalleTicket({ ticket, onCerrar }: { ticket: Ticket; on
                           <span className="min-w-0 flex-1 truncate">{a.nombre}</span>
                         </a>
                       ))}
-                    {c.texto && <p className="text-sm whitespace-pre-wrap break-words">{c.texto}</p>}
+                    {enEdicion ? (
+                      <div className="mt-1">
+                        <textarea
+                          autoFocus
+                          rows={Math.min(8, Math.max(2, editMsg.texto.split("\n").length))}
+                          value={editMsg.texto}
+                          onChange={(e) => setEditMsg({ id: c.id, texto: e.target.value })}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                              e.preventDefault();
+                              guardarMensaje();
+                            }
+                            if (e.key === "Escape") setEditMsg(null);
+                          }}
+                          className="campo resize-y bg-white"
+                        />
+                        <div className="mt-1 flex justify-end gap-2 text-xs">
+                          <button onClick={() => setEditMsg(null)} className="rounded px-2 py-1 text-slate-500 hover:bg-slate-200">
+                            Cancelar
+                          </button>
+                          <button onClick={guardarMensaje} className="rounded bg-marca-600 px-2 py-1 font-medium text-white hover:bg-marca-700">
+                            Guardar
+                          </button>
+                        </div>
+                      </div>
+                    ) : (
+                      c.texto && <p className="text-sm whitespace-pre-wrap break-words">{c.texto}</p>
+                    )}
                   </div>
                 </li>
               );
