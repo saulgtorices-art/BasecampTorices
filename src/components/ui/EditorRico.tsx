@@ -16,13 +16,16 @@ import {
   Outdent,
   Quote,
   RemoveFormatting,
+  Smile,
   Strikethrough,
   Table,
   Type,
   Underline,
 } from "lucide-react";
 import Avatar from "@/components/ui/Avatar";
-import { CLASES_RICO, limpiarHtml } from "@/lib/htmlSeguro";
+import EmojiPicker from "@/components/ui/EmojiPicker";
+import GifPicker, { type Gif } from "@/components/ui/GifPicker";
+import { CLASES_RICO, esUrlGif, limpiarHtml } from "@/lib/htmlSeguro";
 import type { Miembro } from "@/types/db";
 
 export interface EditorRicoApi {
@@ -126,6 +129,8 @@ export default function EditorRico({
   const [barra, setBarra] = useState(true);
   const [menu, setMenu] = useState<null | "fuente" | "tamano" | "color" | "alinear" | "tabla">(null);
   const [tablaHover, setTablaHover] = useState<[number, number]>([0, 0]);
+  const [selector, setSelector] = useState<null | "emoji" | "gif">(null);
+  const seleccionGuardada = useRef<Range | null>(null);
   const [estado, setEstado] = useState<Record<string, boolean>>({});
   const [busqueda, setBusqueda] = useState<string | null>(null);
   const [indice, setIndice] = useState(0);
@@ -140,7 +145,9 @@ export default function EditorRico({
       obtener: () => {
         const el = editor.current;
         if (!el) return { html: "", texto: "" };
-        const texto = el.innerText.replace(/\u00a0/g, " ").replace(/\n{3,}/g, "\n\n").trim();
+        let texto = el.innerText.replace(/\u00a0/g, " ").replace(/\n{3,}/g, "\n\n").trim();
+        const conGif = !!el.querySelector("img");
+        if (!texto && conGif) texto = "GIF"; // para avisos y vistas previas
         return { html: texto ? limpiarHtml(el.innerHTML) : "", texto };
       },
       limpiar: () => {
@@ -200,7 +207,7 @@ export default function EditorRico({
   function revisar() {
     const el = editor.current;
     if (!el) return;
-    const v = !el.innerText.trim() && !el.querySelector("li");
+    const v = !el.innerText.trim() && !el.querySelector("li, img");
     setVacio(v);
     onCambio?.(v);
   }
@@ -271,6 +278,50 @@ export default function EditorRico({
     const sel = document.getSelection();
     sel?.removeAllRanges();
     sel?.addRange(r);
+  }
+
+  function guardarSeleccion() {
+    const sel = document.getSelection();
+    const r = sel && sel.rangeCount ? sel.getRangeAt(0) : null;
+    seleccionGuardada.current = r && editor.current?.contains(r.commonAncestorContainer) ? r.cloneRange() : null;
+  }
+
+  /** Vuelve a poner el cursor donde estaba (o al final) antes de insertar. */
+  function restaurarSeleccion() {
+    const el = editor.current;
+    if (!el) return;
+    el.focus();
+    const sel = document.getSelection();
+    let r = seleccionGuardada.current;
+    if (!r) {
+      r = document.createRange();
+      r.selectNodeContents(el);
+      r.collapse(false);
+    }
+    sel?.removeAllRanges();
+    sel?.addRange(r);
+  }
+
+  function insertarEmoji(e: string) {
+    restaurarSeleccion();
+    document.execCommand("insertText", false, e);
+    guardarSeleccion();
+    revisar();
+  }
+
+  function insertarGif(g: Gif) {
+    setSelector(null);
+    if (!esUrlGif(g.url)) return;
+    restaurarSeleccion();
+    const alt = g.alt.replace(/[<>"&]/g, "");
+    document.execCommand("insertHTML", false, `<img src="${g.url}" alt="${alt}" class="gif"><br>`);
+    revisar();
+  }
+
+  function abrirSelector(cual: "emoji" | "gif") {
+    guardarSeleccion();
+    setMenu(null);
+    setSelector((s) => (s === cual ? null : cual));
   }
 
   function alternarCita() {
@@ -593,7 +644,13 @@ export default function EditorRico({
         </div>
       )}
 
-      <div className="flex items-center gap-1 px-1.5 pb-1.5">
+      <div className="relative flex items-center gap-1 px-1.5 pb-1.5">
+        {selector === "emoji" && (
+          <EmojiPicker className="absolute bottom-full left-1 mb-1" onElegir={insertarEmoji} onCerrar={() => setSelector(null)} />
+        )}
+        {selector === "gif" && (
+          <GifPicker className="absolute bottom-full left-1 mb-1" onElegir={insertarGif} onCerrar={() => setSelector(null)} />
+        )}
         {accionesIzquierda}
         <button
           type="button"
@@ -608,6 +665,31 @@ export default function EditorRico({
           )}
         >
           Aa
+        </button>
+        <button
+          type="button"
+          title="Emojis"
+          onMouseDown={(e) => {
+            e.preventDefault();
+            abrirSelector("emoji");
+          }}
+          className={clsx("rounded-lg p-1.5 hover:bg-slate-100", selector === "emoji" ? "text-marca-700" : "text-slate-500")}
+        >
+          <Smile size={18} />
+        </button>
+        <button
+          type="button"
+          title="GIFs"
+          onMouseDown={(e) => {
+            e.preventDefault();
+            abrirSelector("gif");
+          }}
+          className={clsx(
+            "rounded-md border px-1 text-[10px] leading-4 font-bold hover:bg-slate-100",
+            selector === "gif" ? "border-marca-500 text-marca-700" : "border-slate-400 text-slate-500",
+          )}
+        >
+          GIF
         </button>
         <div className="flex-1" />
         {accionesDerecha}
