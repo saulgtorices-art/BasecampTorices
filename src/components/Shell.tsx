@@ -23,6 +23,7 @@ import PanelTarea from "@/components/panel/PanelTarea";
 import BarraTemporizador from "@/components/tiempo/BarraTemporizador";
 import Campana from "@/components/notificaciones/Campana";
 import Avatar from "@/components/ui/Avatar";
+import LogoNavidad from "@/components/ui/LogoNavidad";
 
 const NAV = [
   { href: "/tabla", texto: "Tabla", icono: Table2 },
@@ -71,8 +72,7 @@ export default function Shell({ yo, children }: { yo: Miembro; children: React.R
     <div className="flex h-full">
       <aside className="flex w-14 shrink-0 flex-col border-r border-slate-200 bg-white md:w-56">
         <div className="flex items-center gap-2 px-3 py-4">
-          {/* eslint-disable-next-line @next/next/no-img-element */}
-          <img src="/logo-simbolo.png" alt="Grupo Torices" width={36} height={19} className="h-auto w-9 shrink-0" />
+          <LogoNavidad />
           <div className="hidden min-w-0 leading-tight md:block">
             <div className="truncate font-semibold">Grupo Torices</div>
             <div className="text-xs text-slate-500">Marketing</div>
