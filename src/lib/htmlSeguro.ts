@@ -1,0 +1,125 @@
+/**
+ * HTML de comentarios con formato: limpieza (lista blanca) y decorado de
+ * @menciones / links al mostrarlo. Solo corre en el navegador (DOMParser).
+ */
+
+const ETIQUETAS = new Set([
+  "B", "STRONG", "I", "EM", "U", "S", "STRIKE", "DEL", "BR", "P", "DIV", "SPAN", "FONT",
+  "UL", "OL", "LI", "BLOCKQUOTE", "A", "H1", "H2", "H3", "CODE", "PRE",
+]);
+// Se quitan con todo y contenido.
+const PELIGROSAS = new Set([
+  "SCRIPT", "STYLE", "IFRAME", "OBJECT", "EMBED", "TEMPLATE", "NOSCRIPT", "SVG", "MATH",
+  "IMG", "VIDEO", "AUDIO", "CANVAS", "FORM", "INPUT", "BUTTON", "SELECT", "TEXTAREA", "LINK", "META", "HEAD", "TITLE",
+]);
+const ESTILOS = new Set([
+  "color", "background-color", "font-family", "font-size", "text-align", "margin-left",
+  "padding-left", "font-weight", "font-style", "text-decoration", "text-decoration-line",
+]);
+
+function limpiarNodo(padre: Element) {
+  for (const hijo of Array.from(padre.childNodes)) {
+    if (hijo.nodeType === Node.TEXT_NODE) continue;
+    if (hijo.nodeType !== Node.ELEMENT_NODE) {
+      hijo.remove();
+      continue;
+    }
+    const el = hijo as HTMLElement;
+    if (PELIGROSAS.has(el.tagName)) {
+      el.remove();
+      continue;
+    }
+    limpiarNodo(el);
+    if (!ETIQUETAS.has(el.tagName)) {
+      el.replaceWith(...Array.from(el.childNodes));
+      continue;
+    }
+    for (const at of Array.from(el.attributes)) {
+      const nombre = at.name.toLowerCase();
+      if (nombre === "style") continue;
+      if (el.tagName === "A" && nombre === "href" && /^(https?:|mailto:)/i.test(at.value.trim())) continue;
+      if (el.tagName === "FONT" && (nombre === "color" || nombre === "face" || nombre === "size")) continue;
+      el.removeAttribute(at.name);
+    }
+    const estilo = el.getAttribute("style");
+    if (estilo !== null) {
+      const ok = estilo
+        .split(";")
+        .map((d) => d.trim())
+        .filter((d) => {
+          const i = d.indexOf(":");
+          if (i < 1) return false;
+          const prop = d.slice(0, i).trim().toLowerCase();
+          const valor = d.slice(i + 1).toLowerCase();
+          return ESTILOS.has(prop) && !/url\(|expression|javascript:|@import|[<>]/.test(valor);
+        });
+      if (ok.length) el.setAttribute("style", ok.join("; "));
+      else el.removeAttribute("style");
+    }
+    if (el.tagName === "A") {
+      if (!el.getAttribute("href")) {
+        el.replaceWith(...Array.from(el.childNodes));
+        continue;
+      }
+      el.setAttribute("target", "_blank");
+      el.setAttribute("rel", "noreferrer noopener");
+    }
+  }
+}
+
+/** Deja solo etiquetas y estilos de formato seguros. */
+export function limpiarHtml(html: string): string {
+  if (typeof window === "undefined") return "";
+  const doc = new DOMParser().parseFromString(`<div>${html}</div>`, "text/html");
+  const raiz = doc.body.firstElementChild;
+  if (!raiz) return "";
+  limpiarNodo(raiz);
+  return raiz.innerHTML;
+}
+
+const escaparRegex = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** Limpia y además resalta @menciones y vuelve clicables los links sueltos. */
+export function decorarHtml(html: string, nombresMencion: string[]): string {
+  if (typeof window === "undefined") return "";
+  const doc = new DOMParser().parseFromString(`<div>${html}</div>`, "text/html");
+  const raiz = doc.body.firstElementChild;
+  if (!raiz) return "";
+  limpiarNodo(raiz);
+
+  const nombres = nombresMencion.map((n) => escaparRegex("@" + n));
+  const patron = new RegExp(`(${[...nombres, "https?://[^\\s<]+"].join("|")})`, "g");
+  const caminante = doc.createTreeWalker(raiz, NodeFilter.SHOW_TEXT);
+  const textos: Text[] = [];
+  while (caminante.nextNode()) {
+    const t = caminante.currentNode as Text;
+    if (!t.parentElement?.closest("a")) textos.push(t);
+  }
+  for (const t of textos) {
+    const partes = (t.textContent ?? "").split(patron);
+    if (partes.length < 2) continue;
+    const frag = doc.createDocumentFragment();
+    for (const p of partes) {
+      if (!p) continue;
+      if (/^https?:\/\//.test(p)) {
+        const a = doc.createElement("a");
+        a.href = p;
+        a.target = "_blank";
+        a.rel = "noreferrer noopener";
+        a.textContent = p;
+        frag.append(a);
+      } else if (p.startsWith("@") && nombresMencion.some((n) => "@" + n === p)) {
+        const s = doc.createElement("span");
+        s.className = "mencion";
+        s.textContent = p;
+        frag.append(s);
+      } else frag.append(doc.createTextNode(p));
+    }
+    t.replaceWith(frag);
+  }
+  return raiz.innerHTML;
+}
+
+/** Clases para pintar el HTML con formato (Tailwind resetea listas, citas, etc.). */
+export const CLASES_RICO =
+  "[&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 [&_blockquote]:my-1 [&_blockquote]:border-l-2 [&_blockquote]:border-slate-300 [&_blockquote]:pl-2 [&_blockquote]:text-slate-600 [&_a]:text-marca-700 [&_a]:underline [&_a]:break-all [&_.mencion]:rounded [&_.mencion]:bg-marca-100 [&_.mencion]:px-0.5 [&_.mencion]:font-medium [&_.mencion]:text-marca-700 [&_h1]:text-lg [&_h1]:font-semibold [&_h2]:font-semibold [&_pre]:whitespace-pre-wrap [&_code]:rounded [&_code]:bg-slate-200/60 [&_code]:px-1";
