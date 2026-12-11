@@ -99,6 +99,8 @@ export interface ComentarioTarea {
   tarea_id: string;
   miembro_id: string | null;
   texto: string;
+  /** Mismo mensaje con formato (HTML limpio); null en mensajes viejos o sin formato. */
+  texto_html?: string | null;
   adjuntos: AdjuntoComentario[];
   respuesta_a: string | null;
   menciones: string[];
