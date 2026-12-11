@@ -1,3 +1,5 @@
+import Guirnalda from "@/components/ui/Guirnalda";
+
 export default function Encabezado({
   titulo,
   subtitulo,
@@ -16,6 +18,7 @@ export default function Encabezado({
         </div>
         {children}
       </div>
+      <Guirnalda />
     </div>
   );
 }
