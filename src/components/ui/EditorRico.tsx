@@ -17,6 +17,7 @@ import {
   Quote,
   RemoveFormatting,
   Strikethrough,
+  Table,
   Type,
   Underline,
 } from "lucide-react";
@@ -123,7 +124,8 @@ export default function EditorRico({
   const editor = useRef<HTMLDivElement>(null);
   const [vacio, setVacio] = useState(true);
   const [barra, setBarra] = useState(true);
-  const [menu, setMenu] = useState<null | "fuente" | "tamano" | "color" | "alinear">(null);
+  const [menu, setMenu] = useState<null | "fuente" | "tamano" | "color" | "alinear" | "tabla">(null);
+  const [tablaHover, setTablaHover] = useState<[number, number]>([0, 0]);
   const [estado, setEstado] = useState<Record<string, boolean>>({});
   const [busqueda, setBusqueda] = useState<string | null>(null);
   const [indice, setIndice] = useState(0);
@@ -246,6 +248,31 @@ export default function EditorRico({
     else cmd("createLink", href);
   }
 
+  function insertarTabla(filas: number, columnas: number) {
+    const celda = (tag: string) => `<${tag}><br></${tag}>`;
+    const fila = (tag: string) => `<tr>${Array.from({ length: columnas }, () => celda(tag)).join("")}</tr>`;
+    const html =
+      `<table><thead>${fila("th")}</thead><tbody>${Array.from({ length: Math.max(1, filas - 1) }, () => fila("td")).join("")}</tbody></table><div><br></div>`;
+    cmd("insertHTML", html);
+  }
+
+  /** Celda (td/th) donde está el cursor, si lo está dentro de una tabla del editor. */
+  function celdaActual() {
+    const nodo = document.getSelection()?.anchorNode;
+    const el = nodo && (nodo.nodeType === 1 ? (nodo as Element) : nodo.parentElement);
+    const c = el?.closest("td,th") as HTMLTableCellElement | null;
+    return c && editor.current?.contains(c) ? c : null;
+  }
+
+  function ponerCursorEn(c: Element) {
+    const r = document.createRange();
+    r.selectNodeContents(c);
+    r.collapse(false);
+    const sel = document.getSelection();
+    sel?.removeAllRanges();
+    sel?.addRange(r);
+  }
+
   function alternarCita() {
     const sel = document.getSelection();
     const dentro = sel?.anchorNode && (sel.anchorNode.parentElement ?? (sel.anchorNode as Element))?.closest?.("blockquote");
@@ -351,14 +378,38 @@ export default function EditorRico({
               insertarLink();
               return;
             }
-            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-              // Dentro de una lista, Enter crea otro elemento (como en Gmail).
-              const sel = document.getSelection();
-              const nodo = sel?.anchorNode;
-              const enLista = nodo && (nodo.nodeType === 1 ? (nodo as Element) : nodo.parentElement)?.closest("li");
-              if (enLista) return;
+            // Enter = salto de línea (comportamiento normal). Ctrl/Cmd+Enter envía.
+            if (e.key === "Enter" && mod && !e.nativeEvent.isComposing) {
               e.preventDefault();
               onEnviar?.();
+              return;
+            }
+            // Tab dentro de una tabla: siguiente celda (Shift+Tab, la anterior); en la última agrega fila.
+            if (e.key === "Tab") {
+              const c = celdaActual();
+              if (!c) return;
+              e.preventDefault();
+              const tabla = c.closest("table")!;
+              const celdas = Array.from(tabla.querySelectorAll("th,td"));
+              const i = celdas.indexOf(c);
+              if (e.shiftKey) {
+                if (i > 0) ponerCursorEn(celdas[i - 1]!);
+                return;
+              }
+              if (i < celdas.length - 1) {
+                ponerCursorEn(celdas[i + 1]!);
+                return;
+              }
+              const filaActual = c.closest("tr")!;
+              const nueva = document.createElement("tr");
+              for (let k = 0; k < filaActual.children.length; k++) {
+                const td = document.createElement("td");
+                td.appendChild(document.createElement("br"));
+                nueva.appendChild(td);
+              }
+              (tabla.tBodies[0] ?? tabla).appendChild(nueva);
+              ponerCursorEn(nueva.firstElementChild!);
+              revisar();
             }
           }}
           className={clsx(
@@ -494,6 +545,41 @@ export default function EditorRico({
           <BotonBarra titulo="Cita" onClick={alternarCita}>
             <Quote size={15} />
           </BotonBarra>
+          <div className="relative">
+            <BotonBarra titulo="Insertar tabla" onClick={() => setMenu(menu === "tabla" ? null : "tabla")}>
+              <Table size={15} /> <ChevronDown size={12} />
+            </BotonBarra>
+            {menu === "tabla" && (
+              <div className={clsx(popover, "right-0 p-2")} onMouseLeave={() => setTablaHover([0, 0])}>
+                <div className="mb-1 text-[11px] font-medium text-slate-500">
+                  {tablaHover[0] ? `${tablaHover[0]} × ${tablaHover[1]} (filas × columnas)` : "Elige el tamaño"}
+                </div>
+                <div className="grid grid-cols-6 gap-0.5">
+                  {Array.from({ length: 36 }, (_, n) => {
+                    const f = Math.floor(n / 6) + 1;
+                    const c = (n % 6) + 1;
+                    const dentro = f <= tablaHover[0] && c <= tablaHover[1];
+                    return (
+                      <button
+                        key={n}
+                        type="button"
+                        onMouseEnter={() => setTablaHover([f, c])}
+                        onMouseDown={(e) => {
+                          e.preventDefault();
+                          insertarTabla(f, c);
+                        }}
+                        className={clsx(
+                          "h-4 w-4 rounded-sm border",
+                          dentro ? "border-marca-500 bg-marca-100" : "border-slate-300 bg-white",
+                        )}
+                      />
+                    );
+                  })}
+                </div>
+                <p className="mt-1 text-[10px] text-slate-400">Tab: siguiente celda · en la última, agrega fila</p>
+              </div>
+            )}
+          </div>
           <Separador />
           <BotonBarra titulo="Tachado" activo={estado.strikeThrough} onClick={() => cmd("strikeThrough")}>
             <Strikethrough size={15} />
