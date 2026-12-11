@@ -55,6 +55,40 @@ body {
 }
 @media (prefers-reduced-motion: no-preference) {
   .guirnalda-foco {
-    animation: guirnalda-parpadeo 2.6s ease-in-out infinite;
+    /* A saltos (steps): solo 2 cambios por ciclo en vez de 60 por segundo. */
+    animation: guirnalda-parpadeo 3s steps(1, end) infinite;
+    will-change: opacity;
+  }
+  .esfera-nieve-copo {
+    animation: esfera-nieve-caer var(--dur, 4s) linear var(--retraso, 0s) infinite;
+    will-change: transform;
+  }
+  .esfera-nieve-agitar {
+    animation: esfera-nieve-agitar 0.7s ease-in-out;
+  }
+}
+
+/* Esfera de nieve del logo: los copos solo se mueven con transform (no repinta la página). */
+@keyframes esfera-nieve-caer {
+  from {
+    transform: translate(0, -8px);
+  }
+  to {
+    transform: translate(var(--deriva, 3px), 46px);
+  }
+}
+@keyframes esfera-nieve-agitar {
+  0%,
+  100% {
+    transform: rotate(0);
+  }
+  20% {
+    transform: rotate(-12deg);
+  }
+  45% {
+    transform: rotate(10deg);
+  }
+  70% {
+    transform: rotate(-6deg);
   }
 }
