@@ -33,7 +33,11 @@ export interface EditorRicoApi {
   obtener: () => { html: string; texto: string };
   limpiar: () => void;
   enfocar: () => void;
+  /** Espera a que terminen de subirse las capturas pegadas. */
+  esperarSubidas: () => Promise<void>;
 }
+
+const esImagen = (f: File) => f.type.startsWith("image/");
 
 const FUENTES = [
   ["Sans Serif", "Arial, Helvetica, sans-serif"],
@@ -111,6 +115,7 @@ export default function EditorRico({
   placeholder,
   onEnviar,
   onArchivos,
+  onImagen,
   onCambio,
   accionesIzquierda,
   accionesDerecha,
@@ -119,7 +124,9 @@ export default function EditorRico({
   miembros?: Miembro[];
   placeholder?: string;
   onEnviar?: () => void;
-  onArchivos?: (archivos: FileList) => void;
+  onArchivos?: (archivos: FileList | File[]) => void;
+  /** Si existe, las imágenes pegadas o arrastradas al texto se suben y quedan dentro del mensaje. Devuelve la ruta en Storage. */
+  onImagen?: (archivo: File) => Promise<string | null>;
   onCambio?: (vacio: boolean) => void;
   accionesIzquierda?: ReactNode;
   accionesDerecha?: ReactNode;
@@ -131,6 +138,7 @@ export default function EditorRico({
   const [tablaHover, setTablaHover] = useState<[number, number]>([0, 0]);
   const [selector, setSelector] = useState<null | "emoji" | "gif">(null);
   const seleccionGuardada = useRef<Range | null>(null);
+  const subidas = useRef(new Set<Promise<unknown>>());
   const [estado, setEstado] = useState<Record<string, boolean>>({});
   const [busqueda, setBusqueda] = useState<string | null>(null);
   const [indice, setIndice] = useState(0);
@@ -147,7 +155,7 @@ export default function EditorRico({
         if (!el) return { html: "", texto: "" };
         let texto = el.innerText.replace(/\u00a0/g, " ").replace(/\n{3,}/g, "\n\n").trim();
         const conGif = !!el.querySelector("img");
-        if (!texto && conGif) texto = "GIF"; // para avisos y vistas previas
+        if (!texto && conGif) texto = el.querySelector("img.captura") ? "📷 Captura" : "GIF"; // para avisos y vistas previas
         return { html: texto ? limpiarHtml(el.innerHTML) : "", texto };
       },
       limpiar: () => {
@@ -157,6 +165,9 @@ export default function EditorRico({
         setBusqueda(null);
       },
       enfocar: () => editor.current?.focus(),
+      esperarSubidas: async () => {
+        while (subidas.current.size) await Promise.allSettled(Array.from(subidas.current));
+      },
     };
     if (typeof ref === "function") ref(api);
     else ref.current = api;
@@ -302,6 +313,39 @@ export default function EditorRico({
     sel?.addRange(r);
   }
 
+  /** Pega/arrastra archivos: las imágenes van dentro del texto (si hay onImagen); lo demás, como adjunto. */
+  function recibirArchivos(lista: FileList | File[]) {
+    const archivos = Array.from(lista);
+    const imagenes = onImagen ? archivos.filter(esImagen) : [];
+    const otros = archivos.filter((f) => !imagenes.includes(f));
+    if (otros.length) onArchivos?.(otros);
+    for (const archivo of imagenes) insertarCaptura(archivo);
+  }
+
+  function insertarCaptura(archivo: File) {
+    if (!onImagen) return;
+    const tmp = `subiendo-${crypto.randomUUID()}`;
+    const vista = URL.createObjectURL(archivo);
+    const alt = archivo.name.replace(/[<>"&]/g, "").slice(0, 120) || "Captura";
+    document.execCommand("insertHTML", false, `<img src="${vista}" alt="${alt}" class="captura opacity-50" data-tmp="${tmp}"><br>`);
+    revisar();
+    const p = onImagen(archivo)
+      .then((ruta) => {
+        const img = editor.current?.querySelector(`img[data-tmp="${tmp}"]`);
+        if (!img) return;
+        if (ruta) {
+          img.setAttribute("data-ruta", ruta);
+          img.removeAttribute("data-tmp");
+          img.classList.remove("opacity-50");
+        } else {
+          img.remove();
+          revisar();
+        }
+      })
+      .finally(() => subidas.current.delete(p));
+    subidas.current.add(p);
+  }
+
   function insertarEmoji(e: string) {
     restaurarSeleccion();
     document.execCommand("insertText", false, e);
@@ -385,12 +429,26 @@ export default function EditorRico({
             if (e.key.startsWith("Arrow") && !candidatos.length) detectarMencion();
           }}
           onClick={() => setMenu(null)}
+          data-editor-rico=""
+          onDrop={(e) => {
+            if (!e.dataTransfer.files.length) return;
+            e.preventDefault();
+            // Pone el cursor donde se soltó el archivo
+            const d = document as Document & { caretRangeFromPoint?: (x: number, y: number) => Range | null };
+            const r = d.caretRangeFromPoint?.(e.clientX, e.clientY);
+            if (r && editor.current?.contains(r.startContainer)) {
+              const sel = document.getSelection();
+              sel?.removeAllRanges();
+              sel?.addRange(r);
+            } else editor.current?.focus();
+            recibirArchivos(e.dataTransfer.files);
+          }}
           onBlur={() => setTimeout(() => setBusqueda(null), 150)}
           onPaste={(e) => {
             const cd = e.clipboardData;
             if (cd.files.length) {
               e.preventDefault();
-              onArchivos?.(cd.files);
+              recibirArchivos(cd.files);
               return;
             }
             const html = cd.getData("text/html");
