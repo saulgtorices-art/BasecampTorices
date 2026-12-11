@@ -5,8 +5,10 @@
 
 const ETIQUETAS = new Set([
   "B", "STRONG", "I", "EM", "U", "S", "STRIKE", "DEL", "BR", "P", "DIV", "SPAN", "FONT",
-  "UL", "OL", "LI", "BLOCKQUOTE", "A", "H1", "H2", "H3", "CODE", "PRE",
+  "UL", "OL", "LI", "BLOCKQUOTE", "A", "H1", "H2", "H3", "H4", "CODE", "PRE", "HR",
+  "TABLE", "THEAD", "TBODY", "TFOOT", "TR", "TH", "TD", "CAPTION", "COLGROUP", "COL",
 ]);
+const TABLA = new Set(["TH", "TD", "COL", "COLGROUP"]);
 // Se quitan con todo y contenido.
 const PELIGROSAS = new Set([
   "SCRIPT", "STYLE", "IFRAME", "OBJECT", "EMBED", "TEMPLATE", "NOSCRIPT", "SVG", "MATH",
@@ -39,6 +41,7 @@ function limpiarNodo(padre: Element) {
       if (nombre === "style") continue;
       if (el.tagName === "A" && nombre === "href" && /^(https?:|mailto:)/i.test(at.value.trim())) continue;
       if (el.tagName === "FONT" && (nombre === "color" || nombre === "face" || nombre === "size")) continue;
+      if (TABLA.has(el.tagName) && (nombre === "colspan" || nombre === "rowspan" || nombre === "span") && /^\d{1,2}$/.test(at.value)) continue;
       el.removeAttribute(at.name);
     }
     const estilo = el.getAttribute("style");
@@ -122,4 +125,4 @@ export function decorarHtml(html: string, nombresMencion: string[]): string {
 
 /** Clases para pintar el HTML con formato (Tailwind resetea listas, citas, etc.). */
 export const CLASES_RICO =
-  "[&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 [&_blockquote]:my-1 [&_blockquote]:border-l-2 [&_blockquote]:border-slate-300 [&_blockquote]:pl-2 [&_blockquote]:text-slate-600 [&_a]:text-marca-700 [&_a]:underline [&_a]:break-all [&_.mencion]:rounded [&_.mencion]:bg-marca-100 [&_.mencion]:px-0.5 [&_.mencion]:font-medium [&_.mencion]:text-marca-700 [&_h1]:text-lg [&_h1]:font-semibold [&_h2]:font-semibold [&_pre]:whitespace-pre-wrap [&_code]:rounded [&_code]:bg-slate-200/60 [&_code]:px-1";
+  "[&_table]:my-1.5 [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto [&_table]:border-collapse [&_table]:text-left [&_th]:border [&_th]:border-slate-300 [&_th]:bg-slate-50 [&_th]:px-2 [&_th]:py-1 [&_th]:font-semibold [&_th]:align-top [&_td]:border [&_td]:border-slate-300 [&_td]:bg-white [&_td]:px-2 [&_td]:py-1 [&_td]:align-top [&_td]:min-w-12 [&_hr]:my-2 [&_hr]:border-slate-300 [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 [&_blockquote]:my-1 [&_blockquote]:border-l-2 [&_blockquote]:border-slate-300 [&_blockquote]:pl-2 [&_blockquote]:text-slate-600 [&_a]:text-marca-700 [&_a]:underline [&_a]:break-all [&_.mencion]:rounded [&_.mencion]:bg-marca-100 [&_.mencion]:px-0.5 [&_.mencion]:font-medium [&_.mencion]:text-marca-700 [&_h1]:text-lg [&_h1]:font-semibold [&_h2]:font-semibold [&_pre]:whitespace-pre-wrap [&_code]:rounded [&_code]:bg-slate-200/60 [&_code]:px-1";
