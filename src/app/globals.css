@@ -42,3 +42,19 @@ body {
 @utility etiqueta {
   @apply mb-1 block text-xs font-medium text-slate-500;
 }
+
+/* Guirnalda navideña: solo cambia la opacidad (barato, lo hace la GPU) y respeta "reducir movimiento". */
+@keyframes guirnalda-parpadeo {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.35;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .guirnalda-foco {
+    animation: guirnalda-parpadeo 2.6s ease-in-out infinite;
+  }
+}
