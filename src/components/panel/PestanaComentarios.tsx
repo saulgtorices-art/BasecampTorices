@@ -438,14 +438,14 @@ export function PestanaComentarios({ tarea }: { tarea: Tarea }) {
               type="button"
               onClick={enviar}
               disabled={!puedeEnviar}
-              title="Enviar (Enter)"
+              title="Enviar (Ctrl+Enter)"
               className="rounded-lg bg-marca-600 p-2 text-white hover:bg-marca-700 disabled:opacity-40"
             >
               {enviando ? <Loader2 size={18} className="animate-spin" /> : <Send size={18} />}
             </button>
           }
         />
-        <p className="mt-1 text-[11px] text-slate-400">Enter envía · Shift+Enter nueva línea · Aa muestra/oculta el formato</p>
+        <p className="mt-1 text-[11px] text-slate-400">Ctrl+Enter envía · Enter nueva línea · Aa muestra/oculta el formato · puedes pegar tablas</p>
       </div>
     </div>
   );
