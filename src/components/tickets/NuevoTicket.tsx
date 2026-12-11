@@ -6,11 +6,31 @@ import { FileText, Loader2, Paperclip, Ticket as IconoTicket, X } from "lucide-r
 import { supabaseNavegador } from "@/lib/supabase/client";
 import { useDatos } from "@/components/datos/DatosProvider";
 import Portal from "@/components/ui/Portal";
-import { COLOR_PRIORIDAD } from "@/lib/ui";
+import { COLOR_PRIORIDAD, formatoFechaHora } from "@/lib/ui";
 import { CATEGORIAS_TICKET, PRIORIDADES, type AdjuntoComentario, type CategoriaTicket, type Prioridad } from "@/types/db";
 import { DESCRIPCION_URGENCIA, SLA_TEXTO } from "./util";
 
 const MAX_BYTES = 50 * 1024 * 1024;
+// Mismas horas que public.horas_sla() en Supabase.
+const HORAS_SLA: Record<Prioridad, number> = { Urgente: 4, Alta: 24, Media: 72, Baja: 168 };
+// <input type="datetime-local"> en hora de CDMX (UTC-6 fijo, sin horario de verano desde 2022).
+const aInputMx = (d: Date) => {
+  const p = Object.fromEntries(
+    new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Mexico_City",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    })
+      .formatToParts(d)
+      .map((x) => [x.type, x.value]),
+  );
+  return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`;
+};
+const deInputMx = (v: string) => new Date(`${v}:00-06:00`).toISOString();
 
 function nombreSeguro(nombre: string) {
   return (
@@ -34,6 +54,7 @@ export default function NuevoTicket({ onCreado }: { onCreado?: (id: string) => v
   const [categoria, setCategoria] = useState<CategoriaTicket>("Soporte");
   const [urgencia, setUrgencia] = useState<Prioridad>("Media");
   const [asignadoId, setAsignadoId] = useState("");
+  const [entrega, setEntrega] = useState(""); // vacío = según la urgencia
   const [archivos, setArchivos] = useState<File[]>([]);
   const [guardando, setGuardando] = useState(false);
   const archivoRef = useRef<HTMLInputElement>(null);
@@ -44,6 +65,7 @@ export default function NuevoTicket({ onCreado }: { onCreado?: (id: string) => v
     setDescripcion("");
     setArchivos([]);
     setUrgencia("Media");
+    setEntrega("");
   }
 
   function agregar(lista: FileList | File[]) {
@@ -57,6 +79,8 @@ export default function NuevoTicket({ onCreado }: { onCreado?: (id: string) => v
   async function crear(e: React.FormEvent) {
     e.preventDefault();
     if (!titulo.trim() || guardando) return;
+    if (entrega && new Date(deInputMx(entrega)).getTime() <= Date.now())
+      return avisar("La fecha de entrega ya pasó; elige una fecha y hora futura.");
     setGuardando(true);
     const id = crypto.randomUUID();
 
@@ -79,11 +103,17 @@ export default function NuevoTicket({ onCreado }: { onCreado?: (id: string) => v
       solicitante_id: yo.id,
       adjuntos,
     });
-    setGuardando(false);
     if (error) {
+      setGuardando(false);
       if (adjuntos.length) await supabase.storage.from("adjuntos").remove(adjuntos.map((a) => a.ruta));
       return avisar(error.message);
     }
+    // Al crear, Supabase calcula la fecha límite según la urgencia; si eligieron una exacta, se fija después.
+    if (entrega) {
+      const { error: e2 } = await supabase.from("tickets").update({ vence_at: deInputMx(entrega) }).eq("id", id);
+      if (e2) avisar(`El ticket se creó, pero no se pudo fijar la entrega: ${e2.message}`);
+    }
+    setGuardando(false);
     avisar("Ticket levantado. Te avisaremos cuando lo revisen.", "ok");
     cerrar();
     onCreado?.(id);
@@ -160,6 +190,27 @@ export default function NuevoTicket({ onCreado }: { onCreado?: (id: string) => v
                   <div className="mt-1 text-[11px] font-medium text-slate-700">Respuesta: {SLA_TEXTO[p]}</div>
                 </button>
               ))}
+            </div>
+
+            <label className="etiqueta">Fecha y hora de entrega</label>
+            <div className="mb-3 flex flex-wrap items-center gap-2">
+              <input
+                type="datetime-local"
+                value={entrega}
+                min={aInputMx(new Date())}
+                onChange={(e) => setEntrega(e.target.value)}
+                className="campo w-auto"
+              />
+              {entrega ? (
+                <button type="button" onClick={() => setEntrega("")} className="text-xs text-slate-500 underline hover:text-slate-700">
+                  Usar la de la urgencia
+                </button>
+              ) : (
+                <span className="text-xs text-slate-500">
+                  Si la dejas vacía: {formatoFechaHora(new Date(Date.now() + HORAS_SLA[urgencia] * 3600000).toISOString())} (
+                  {SLA_TEXTO[urgencia]})
+                </span>
+              )}
             </div>
 
             <div className="mb-3 grid grid-cols-1 gap-3 sm:grid-cols-3">
