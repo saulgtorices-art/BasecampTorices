@@ -3,6 +3,10 @@
  * @menciones / links al mostrarlo. Solo corre en el navegador (DOMParser).
  */
 
+/** Solo se aceptan imágenes que sean GIFs servidos por GIPHY (https, sin datos raros en la URL). */
+const URL_GIF = /^https:\/\/(media\d?\.giphy\.com|i\.giphy\.com)\/[A-Za-z0-9/_.-]+(\?[A-Za-z0-9=&_.%-]*)?$/;
+export const esUrlGif = (url: string) => URL_GIF.test(url.trim());
+
 const ETIQUETAS = new Set([
   "B", "STRONG", "I", "EM", "U", "S", "STRIKE", "DEL", "BR", "P", "DIV", "SPAN", "FONT",
   "UL", "OL", "LI", "BLOCKQUOTE", "A", "H1", "H2", "H3", "H4", "CODE", "PRE", "HR",
@@ -12,7 +16,7 @@ const TABLA = new Set(["TH", "TD", "COL", "COLGROUP"]);
 // Se quitan con todo y contenido.
 const PELIGROSAS = new Set([
   "SCRIPT", "STYLE", "IFRAME", "OBJECT", "EMBED", "TEMPLATE", "NOSCRIPT", "SVG", "MATH",
-  "IMG", "VIDEO", "AUDIO", "CANVAS", "FORM", "INPUT", "BUTTON", "SELECT", "TEXTAREA", "LINK", "META", "HEAD", "TITLE",
+  "VIDEO", "AUDIO", "CANVAS", "FORM", "INPUT", "BUTTON", "SELECT", "TEXTAREA", "LINK", "META", "HEAD", "TITLE",
 ]);
 const ESTILOS = new Set([
   "color", "background-color", "font-family", "font-size", "text-align", "margin-left",
@@ -29,6 +33,21 @@ function limpiarNodo(padre: Element) {
     const el = hijo as HTMLElement;
     if (PELIGROSAS.has(el.tagName)) {
       el.remove();
+      continue;
+    }
+    if (el.tagName === "IMG") {
+      const src = el.getAttribute("src") ?? "";
+      if (!esUrlGif(src)) {
+        el.remove();
+        continue;
+      }
+      const alt = (el.getAttribute("alt") ?? "GIF").slice(0, 120);
+      for (const at of Array.from(el.attributes)) el.removeAttribute(at.name);
+      el.setAttribute("src", src.trim());
+      el.setAttribute("alt", alt);
+      el.setAttribute("loading", "lazy");
+      el.setAttribute("referrerpolicy", "no-referrer");
+      el.setAttribute("class", "gif");
       continue;
     }
     limpiarNodo(el);
@@ -125,4 +144,4 @@ export function decorarHtml(html: string, nombresMencion: string[]): string {
 
 /** Clases para pintar el HTML con formato (Tailwind resetea listas, citas, etc.). */
 export const CLASES_RICO =
-  "[&_table]:my-1.5 [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto [&_table]:border-collapse [&_table]:text-left [&_th]:border [&_th]:border-slate-300 [&_th]:bg-slate-50 [&_th]:px-2 [&_th]:py-1 [&_th]:font-semibold [&_th]:align-top [&_td]:border [&_td]:border-slate-300 [&_td]:bg-white [&_td]:px-2 [&_td]:py-1 [&_td]:align-top [&_td]:min-w-12 [&_hr]:my-2 [&_hr]:border-slate-300 [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 [&_blockquote]:my-1 [&_blockquote]:border-l-2 [&_blockquote]:border-slate-300 [&_blockquote]:pl-2 [&_blockquote]:text-slate-600 [&_a]:text-marca-700 [&_a]:underline [&_a]:break-all [&_.mencion]:rounded [&_.mencion]:bg-marca-100 [&_.mencion]:px-0.5 [&_.mencion]:font-medium [&_.mencion]:text-marca-700 [&_h1]:text-lg [&_h1]:font-semibold [&_h2]:font-semibold [&_pre]:whitespace-pre-wrap [&_code]:rounded [&_code]:bg-slate-200/60 [&_code]:px-1";
+  "[&_img.gif]:my-1 [&_img.gif]:inline-block [&_img.gif]:max-h-48 [&_img.gif]:max-w-full [&_img.gif]:rounded-lg [&_table]:my-1.5 [&_table]:block [&_table]:max-w-full [&_table]:overflow-x-auto [&_table]:border-collapse [&_table]:text-left [&_th]:border [&_th]:border-slate-300 [&_th]:bg-slate-50 [&_th]:px-2 [&_th]:py-1 [&_th]:font-semibold [&_th]:align-top [&_td]:border [&_td]:border-slate-300 [&_td]:bg-white [&_td]:px-2 [&_td]:py-1 [&_td]:align-top [&_td]:min-w-12 [&_hr]:my-2 [&_hr]:border-slate-300 [&_ul]:list-disc [&_ul]:pl-5 [&_ol]:list-decimal [&_ol]:pl-5 [&_blockquote]:my-1 [&_blockquote]:border-l-2 [&_blockquote]:border-slate-300 [&_blockquote]:pl-2 [&_blockquote]:text-slate-600 [&_a]:text-marca-700 [&_a]:underline [&_a]:break-all [&_.mencion]:rounded [&_.mencion]:bg-marca-100 [&_.mencion]:px-0.5 [&_.mencion]:font-medium [&_.mencion]:text-marca-700 [&_h1]:text-lg [&_h1]:font-semibold [&_h2]:font-semibold [&_pre]:whitespace-pre-wrap [&_code]:rounded [&_code]:bg-slate-200/60 [&_code]:px-1";
