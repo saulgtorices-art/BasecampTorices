@@ -6,6 +6,8 @@ import { CornerUpLeft, Download, FileText, Loader2, Paperclip, Send, Trash2, X }
 import { supabaseNavegador } from "@/lib/supabase/client";
 import { useDatos } from "@/components/datos/DatosProvider";
 import Avatar from "@/components/ui/Avatar";
+import EditorRico, { type EditorRicoApi } from "@/components/ui/EditorRico";
+import { CLASES_RICO, decorarHtml } from "@/lib/htmlSeguro";
 import { formatoFechaHora } from "@/lib/ui";
 import type { AdjuntoComentario, ComentarioTarea, Miembro, Tarea } from "@/types/db";
 import { useFilasTarea } from "./useFilasTarea";
@@ -16,10 +18,6 @@ const MAX_ARCHIVOS = 10;
 const ORDEN_ASC = { columna: "created_at", asc: true };
 
 const esImagen = (mime: string | null | undefined) => !!mime && mime.startsWith("image/");
-
-function sinAcentos(s: string) {
-  return s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
-}
 
 function nombreSeguro(nombre: string) {
   return (
@@ -34,6 +32,12 @@ function nombreSeguro(nombre: string) {
 
 function escaparRegex(s: string) {
   return s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/** Mensaje con formato (HTML limpio) + @menciones y links. */
+function HtmlMensaje({ html, mencionados }: { html: string; mencionados: Miembro[] }) {
+  const limpio = useMemo(() => decorarHtml(html, mencionados.map((m) => m.nombre)), [html, mencionados]);
+  return <div className={clsx("text-sm break-words", CLASES_RICO)} dangerouslySetInnerHTML={{ __html: limpio }} />;
 }
 
 /** Pinta @menciones resaltadas y links clicables. */
@@ -70,16 +74,13 @@ export function PestanaComentarios({ tarea }: { tarea: Tarea }) {
   const { yo, esAdmin, miembros, miembroPorId, avisar } = useDatos();
   const { filas, cargando, recargar } = useFilasTarea<ComentarioTarea>("comentarios_tarea", tarea.id, ORDEN_ASC);
 
-  const [texto, setTexto] = useState("");
+  const [vacio, setVacio] = useState(true);
   const [pendientes, setPendientes] = useState<{ archivo: File; vista: string | null }[]>([]);
   const [respuestaA, setRespuestaA] = useState<ComentarioTarea | null>(null);
   const [enviando, setEnviando] = useState(false);
   const [arrastrando, setArrastrando] = useState(false);
   const [urls, setUrls] = useState<Record<string, string>>({});
-  const [busquedaMencion, setBusquedaMencion] = useState<string | null>(null);
-  const [indiceMencion, setIndiceMencion] = useState(0);
-
-  const textoRef = useRef<HTMLTextAreaElement>(null);
+  const editorRef = useRef<EditorRicoApi>(null);
   const archivoRef = useRef<HTMLInputElement>(null);
   const finRef = useRef<HTMLDivElement>(null);
   const porId = useMemo(() => new Map(filas.map((c) => [c.id, c])), [filas]);
@@ -113,12 +114,6 @@ export function PestanaComentarios({ tarea }: { tarea: Tarea }) {
     [],
   );
 
-  const candidatosMencion = useMemo(() => {
-    if (busquedaMencion === null) return [];
-    const q = sinAcentos(busquedaMencion);
-    return miembros.filter((m) => m.activo && sinAcentos(m.nombre).includes(q)).slice(0, 6);
-  }, [busquedaMencion, miembros]);
-
   function agregarArchivos(lista: FileList | File[]) {
     const nuevos = Array.from(lista).filter((f) => {
       if (f.size > MAX_BYTES) {
@@ -133,7 +128,7 @@ export function PestanaComentarios({ tarea }: { tarea: Tarea }) {
         MAX_ARCHIVOS,
       ),
     );
-    textoRef.current?.focus();
+    editorRef.current?.enfocar();
   }
 
   function quitarPendiente(i: number) {
@@ -145,29 +140,8 @@ export function PestanaComentarios({ tarea }: { tarea: Tarea }) {
     });
   }
 
-  function alEscribir(valor: string) {
-    setTexto(valor);
-    const cursor = textoRef.current?.selectionStart ?? valor.length;
-    const m = /(?:^|\s)@([^\s@]{0,30})$/.exec(valor.slice(0, cursor));
-    setBusquedaMencion(m ? m[1] : null);
-    setIndiceMencion(0);
-  }
-
-  function elegirMencion(m: Miembro) {
-    const el = textoRef.current;
-    const cursor = el?.selectionStart ?? texto.length;
-    const antes = texto.slice(0, cursor).replace(/@([^\s@]{0,30})$/, `@${m.nombre} `);
-    const nuevo = antes + texto.slice(cursor);
-    setTexto(nuevo);
-    setBusquedaMencion(null);
-    requestAnimationFrame(() => {
-      el?.focus();
-      el?.setSelectionRange(antes.length, antes.length);
-    });
-  }
-
   async function enviar() {
-    const limpio = texto.trim();
+    const { html, texto: limpio } = editorRef.current?.obtener() ?? { html: "", texto: "" };
     if ((!limpio && pendientes.length === 0) || enviando) return;
     setEnviando(true);
 
@@ -190,21 +164,24 @@ export function PestanaComentarios({ tarea }: { tarea: Tarea }) {
     }
 
     const menciones = miembros.filter((m) => m.activo && limpio.includes("@" + m.nombre)).map((m) => m.id);
-    const { error } = await supabase.from("comentarios_tarea").insert({
+    const fila = {
       tarea_id: tarea.id,
       miembro_id: yo.id,
       texto: limpio,
       adjuntos: subidos,
       respuesta_a: respuestaA?.id ?? null,
       menciones,
-    });
+    };
+    let { error } = await supabase.from("comentarios_tarea").insert({ ...fila, texto_html: html || null });
+    // Si la migración de texto_html aún no está aplicada, se guarda sin formato.
+    if (error && /texto_html/.test(error.message)) ({ error } = await supabase.from("comentarios_tarea").insert(fila));
     setEnviando(false);
 
     if (error) {
       if (subidos.length) await supabase.storage.from(BUCKET).remove(subidos.map((s) => s.ruta));
       return avisar(error.message);
     }
-    setTexto("");
+    editorRef.current?.limpiar();
     pendientes.forEach((p) => p.vista && URL.revokeObjectURL(p.vista));
     setPendientes([]);
     setRespuestaA(null);
@@ -232,7 +209,7 @@ export function PestanaComentarios({ tarea }: { tarea: Tarea }) {
     setTimeout(() => el?.classList.remove("ring-2", "ring-marca-500"), 1200);
   }
 
-  const puedeEnviar = (texto.trim() || pendientes.length > 0) && !enviando;
+  const puedeEnviar = (!vacio || pendientes.length > 0) && !enviando;
 
   return (
     <div
@@ -352,7 +329,11 @@ export function PestanaComentarios({ tarea }: { tarea: Tarea }) {
                     </button>
                   ))}
 
-                  {c.texto && <TextoMensaje texto={c.texto} mencionados={mencionados} />}
+                  {c.texto_html ? (
+                    <HtmlMensaje html={c.texto_html} mencionados={mencionados} />
+                  ) : (
+                    c.texto && <TextoMensaje texto={c.texto} mencionados={mencionados} />
+                  )}
                 </div>
               </div>
               <div className="flex shrink-0 items-start gap-0.5 pt-5 opacity-0 transition group-hover:opacity-100">
@@ -360,7 +341,7 @@ export function PestanaComentarios({ tarea }: { tarea: Tarea }) {
                   title="Responder"
                   onClick={() => {
                     setRespuestaA(c);
-                    textoRef.current?.focus();
+                    editorRef.current?.enfocar();
                   }}
                   className="rounded p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-700"
                 >
@@ -423,98 +404,48 @@ export function PestanaComentarios({ tarea }: { tarea: Tarea }) {
           </div>
         )}
 
-        <div className="relative flex items-end gap-2 rounded-xl border border-slate-300 p-1.5 focus-within:border-marca-500 focus-within:ring-2 focus-within:ring-marca-100">
-          {candidatosMencion.length > 0 && (
-            <ul className="absolute bottom-full left-0 z-20 mb-1 w-64 overflow-hidden rounded-lg border border-slate-200 bg-white py-1 shadow-lg">
-              {candidatosMencion.map((m, i) => (
-                <li key={m.id}>
-                  <button
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      elegirMencion(m);
-                    }}
-                    className={clsx(
-                      "flex w-full items-center gap-2 px-3 py-1.5 text-left text-sm",
-                      i === indiceMencion ? "bg-marca-50 text-marca-700" : "hover:bg-slate-50",
-                    )}
-                  >
-                    <Avatar nombre={m.nombre} foto={m.foto_url} tam={20} />
-                    {m.nombre}
-                  </button>
-                </li>
-              ))}
-            </ul>
-          )}
-
-          <button
-            title="Adjuntar imagen o archivo"
-            onClick={() => archivoRef.current?.click()}
-            className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
-          >
-            <Paperclip size={18} />
-          </button>
-          <input
-            ref={archivoRef}
-            type="file"
-            multiple
-            hidden
-            onChange={(e) => {
-              if (e.target.files?.length) agregarArchivos(e.target.files);
-              e.target.value = "";
-            }}
-          />
-          <textarea
-            ref={textoRef}
-            value={texto}
-            rows={Math.min(6, Math.max(1, texto.split("\n").length))}
-            onChange={(e) => alEscribir(e.target.value)}
-            onPaste={(e) => {
-              if (e.clipboardData.files.length) {
-                e.preventDefault();
-                agregarArchivos(e.clipboardData.files);
-              }
-            }}
-            onKeyDown={(e) => {
-              if (candidatosMencion.length) {
-                if (e.key === "ArrowDown") {
-                  e.preventDefault();
-                  setIndiceMencion((i) => (i + 1) % candidatosMencion.length);
-                  return;
-                }
-                if (e.key === "ArrowUp") {
-                  e.preventDefault();
-                  setIndiceMencion((i) => (i - 1 + candidatosMencion.length) % candidatosMencion.length);
-                  return;
-                }
-                if (e.key === "Enter" || e.key === "Tab") {
-                  e.preventDefault();
-                  elegirMencion(candidatosMencion[indiceMencion]!);
-                  return;
-                }
-                if (e.key === "Escape") {
-                  e.preventDefault();
-                  setBusquedaMencion(null);
-                  return;
-                }
-              }
-              if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
-                e.preventDefault();
-                enviar();
-              }
-            }}
-            placeholder="Escribe un mensaje… @ para mencionar · pega capturas con Ctrl+V"
-            className="max-h-40 min-h-9 flex-1 resize-none bg-transparent py-1.5 text-sm outline-none"
-          />
-          <button
-            onClick={enviar}
-            disabled={!puedeEnviar}
-            title="Enviar (Enter)"
-            className="rounded-lg bg-marca-600 p-2 text-white hover:bg-marca-700 disabled:opacity-40"
-          >
-            {enviando ? <Loader2 size={18} className="animate-spin" /> : <Send size={18} />}
-          </button>
-        </div>
-        <p className="mt-1 text-[11px] text-slate-400">Enter envía · Shift+Enter nueva línea</p>
+        <EditorRico
+          ref={editorRef}
+          miembros={miembros}
+          placeholder="Escribe un mensaje… @ para mencionar · pega capturas con Ctrl+V"
+          onEnviar={enviar}
+          onArchivos={agregarArchivos}
+          onCambio={setVacio}
+          accionesIzquierda={
+            <>
+              <button
+                type="button"
+                title="Adjuntar imagen o archivo"
+                onClick={() => archivoRef.current?.click()}
+                className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+              >
+                <Paperclip size={18} />
+              </button>
+              <input
+                ref={archivoRef}
+                type="file"
+                multiple
+                hidden
+                onChange={(e) => {
+                  if (e.target.files?.length) agregarArchivos(e.target.files);
+                  e.target.value = "";
+                }}
+              />
+            </>
+          }
+          accionesDerecha={
+            <button
+              type="button"
+              onClick={enviar}
+              disabled={!puedeEnviar}
+              title="Enviar (Enter)"
+              className="rounded-lg bg-marca-600 p-2 text-white hover:bg-marca-700 disabled:opacity-40"
+            >
+              {enviando ? <Loader2 size={18} className="animate-spin" /> : <Send size={18} />}
+            </button>
+          }
+        />
+        <p className="mt-1 text-[11px] text-slate-400">Enter envía · Shift+Enter nueva línea · Aa muestra/oculta el formato</p>
       </div>
     </div>
   );
