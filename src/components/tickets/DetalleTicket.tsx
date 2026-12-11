@@ -21,6 +21,25 @@ import { COLOR_ESTADO, estadoSla, estaAbierto, folio } from "./util";
 const esImagen = (m: string | null | undefined) => !!m && m.startsWith("image/");
 const fechaMx = (d: Date) => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Mexico_City" }).format(d);
 const enDias = (n: number) => fechaMx(new Date(Date.now() + n * 86400000));
+// <input type="datetime-local"> en hora de CDMX (UTC-6 fijo, sin horario de verano desde 2022).
+const aInputMx = (iso: string | null) => {
+  if (!iso) return "";
+  const p = Object.fromEntries(
+    new Intl.DateTimeFormat("en-CA", {
+      timeZone: "America/Mexico_City",
+      year: "numeric",
+      month: "2-digit",
+      day: "2-digit",
+      hour: "2-digit",
+      minute: "2-digit",
+      hourCycle: "h23",
+    })
+      .formatToParts(new Date(iso))
+      .map((x) => [x.type, x.value]),
+  );
+  return `${p.year}-${p.month}-${p.day}T${p.hour}:${p.minute}`;
+};
+const deInputMx = (v: string) => (v ? new Date(`${v}:00-06:00`).toISOString() : null);
 const MAX_BYTES = 50 * 1024 * 1024;
 const MAX_ARCHIVOS = 10;
 
@@ -81,7 +100,7 @@ export default function DetalleTicket({ ticket, onCerrar }: { ticket: Ticket; on
   // Edición del ticket
   const puedeEditar = esAdmin || soyAsignado || soySolicitante;
   const [editando, setEditando] = useState(false);
-  const [form, setForm] = useState({ titulo: "", descripcion: "", categoria: "Soporte" as CategoriaTicket, cliente: "" });
+  const [form, setForm] = useState({ titulo: "", descripcion: "", categoria: "Soporte" as CategoriaTicket, cliente: "", vence: "" });
   const [quitarEvid, setQuitarEvid] = useState<string[]>([]);
   const [nuevasEvid, setNuevasEvid] = useState<{ archivo: File; vista: string | null }[]>([]);
   const evidRef = useRef<HTMLInputElement>(null);
@@ -226,6 +245,7 @@ export default function DetalleTicket({ ticket, onCerrar }: { ticket: Ticket; on
       descripcion: ticket.descripcion ?? "",
       categoria: ticket.categoria,
       cliente: ticket.cliente_id ?? "",
+      vence: aInputMx(ticket.vence_at),
     });
     setQuitarEvid([]);
     setNuevasEvid([]);
@@ -276,6 +296,7 @@ export default function DetalleTicket({ ticket, onCerrar }: { ticket: Ticket; on
       categoria: form.categoria,
       cliente_id: form.cliente || null,
       adjuntos,
+      ...(form.vence !== aInputMx(ticket.vence_at) ? { vence_at: deInputMx(form.vence) } : {}),
     });
     setOcupado(false);
 
@@ -701,6 +722,13 @@ export default function DetalleTicket({ ticket, onCerrar }: { ticket: Ticket; on
                   </select>
                 </div>
               </div>
+              <label className="etiqueta">Fecha límite</label>
+              <input
+                type="datetime-local"
+                value={form.vence}
+                onChange={(e) => setForm({ ...form, vence: e.target.value })}
+                className="campo mb-2"
+              />
               <label className="etiqueta">Detalles</label>
               <textarea
                 rows={6}
