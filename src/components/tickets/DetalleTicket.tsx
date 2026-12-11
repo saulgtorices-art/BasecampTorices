@@ -2,10 +2,13 @@
 
 import { useEffect, useMemo, useRef, useState } from "react";
 import clsx from "clsx";
-import { ArrowRightCircle, Ban, Check, CheckCircle2, ExternalLink, FileText, Hand, Loader2, Paperclip, Pencil, Plus, Send, Trash2, X } from "lucide-react";
+import { ArrowRightCircle, Ban, Check, CheckCircle2, ExternalLink, FileText, Hand, Loader2, Paperclip, Pencil, Plus, Send, Smile, Trash2, X } from "lucide-react";
 import { supabaseNavegador } from "@/lib/supabase/client";
 import { useDatos } from "@/components/datos/DatosProvider";
 import Avatar from "@/components/ui/Avatar";
+import EmojiPicker from "@/components/ui/EmojiPicker";
+import GifPicker, { type Gif } from "@/components/ui/GifPicker";
+import { esUrlGif } from "@/lib/htmlSeguro";
 import { COLOR_ESTATUS, COLOR_PRIORIDAD, formatoFechaHora } from "@/lib/ui";
 import {
   CATEGORIAS_TICKET,
@@ -95,6 +98,7 @@ export default function DetalleTicket({ ticket, onCerrar }: { ticket: Ticket; on
   const [arrastrando, setArrastrando] = useState(false);
   const [visor, setVisor] = useState<string | null>(null);
   const textoRef = useRef<HTMLTextAreaElement>(null);
+  const [selector, setSelector] = useState<null | "emoji" | "gif">(null);
   const archivoRef = useRef<HTMLInputElement>(null);
 
   // Edición del ticket
@@ -328,6 +332,28 @@ export default function DetalleTicket({ ticket, onCerrar }: { ticket: Ticket; on
     const { error, count } = await supabase.from("comentarios_ticket").delete({ count: "exact" }).eq("id", c.id);
     if (error || count === 0) return avisar(error?.message ?? "No tienes permiso para borrar este mensaje.");
     if (c.adjuntos?.length) await supabase.storage.from("adjuntos").remove(c.adjuntos.map((a) => a.ruta));
+  }
+
+  /** Inserta el emoji donde está el cursor del cuadro de mensaje. */
+  function insertarEmoji(e: string) {
+    const el = textoRef.current;
+    const ini = el?.selectionStart ?? texto.length;
+    const fin = el?.selectionEnd ?? texto.length;
+    setTexto(texto.slice(0, ini) + e + texto.slice(fin));
+    requestAnimationFrame(() => {
+      el?.focus();
+      el?.setSelectionRange(ini + e.length, ini + e.length);
+    });
+  }
+
+  /** Un GIF se manda como su propio mensaje (el texto es la URL de GIPHY). */
+  async function enviarGif(g: Gif) {
+    setSelector(null);
+    if (!esUrlGif(g.url)) return;
+    const { error } = await supabase
+      .from("comentarios_ticket")
+      .insert({ ticket_id: ticket.id, miembro_id: yo.id, texto: g.url.trim(), adjuntos: [] });
+    if (error) avisar(error.message);
   }
 
   async function comentar() {
@@ -956,7 +982,19 @@ export default function DetalleTicket({ ticket, onCerrar }: { ticket: Ticket; on
                         </div>
                       </div>
                     ) : (
-                      c.texto && <p className="text-sm whitespace-pre-wrap break-words">{c.texto}</p>
+                      c.texto &&
+                      (esUrlGif(c.texto) ? (
+                        // eslint-disable-next-line @next/next/no-img-element
+                        <img
+                          src={c.texto.trim()}
+                          alt="GIF"
+                          loading="lazy"
+                          referrerPolicy="no-referrer"
+                          className="my-1 max-h-48 max-w-full rounded-lg"
+                        />
+                      ) : (
+                        <p className="text-sm whitespace-pre-wrap break-words">{c.texto}</p>
+                      ))
                     )}
                   </div>
                 </li>
@@ -987,13 +1025,40 @@ export default function DetalleTicket({ ticket, onCerrar }: { ticket: Ticket; on
               ))}
             </div>
           )}
-          <div className="flex items-end gap-2">
+          <div className="relative flex items-end gap-2">
+            {selector === "emoji" && (
+              <EmojiPicker className="absolute bottom-full left-0 mb-1" onElegir={insertarEmoji} onCerrar={() => setSelector(null)} />
+            )}
+            {selector === "gif" && (
+              <GifPicker className="absolute bottom-full left-0 mb-1" onElegir={enviarGif} onCerrar={() => setSelector(null)} />
+            )}
             <button
               title="Adjuntar captura o archivo"
               onClick={() => archivoRef.current?.click()}
               className="rounded-lg p-2 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
             >
               <Paperclip size={18} />
+            </button>
+            <button
+              type="button"
+              title="Emojis"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setSelector((s) => (s === "emoji" ? null : "emoji"))}
+              className={clsx("rounded-lg p-2 hover:bg-slate-100", selector === "emoji" ? "text-marca-700" : "text-slate-500")}
+            >
+              <Smile size={18} />
+            </button>
+            <button
+              type="button"
+              title="GIFs"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setSelector((s) => (s === "gif" ? null : "gif"))}
+              className={clsx(
+                "mb-2 rounded-md border px-1 text-[10px] leading-4 font-bold hover:bg-slate-100",
+                selector === "gif" ? "border-marca-500 text-marca-700" : "border-slate-400 text-slate-500",
+              )}
+            >
+              GIF
             </button>
             <input
               ref={archivoRef}
@@ -1017,7 +1082,8 @@ export default function DetalleTicket({ ticket, onCerrar }: { ticket: Ticket; on
               value={texto}
               onChange={(e) => setTexto(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) {
+                // Enter = nueva línea; Ctrl/Cmd+Enter envía (igual que en las tareas).
+                if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) {
                   e.preventDefault();
                   comentar();
                 }
@@ -1029,7 +1095,7 @@ export default function DetalleTicket({ ticket, onCerrar }: { ticket: Ticket; on
               {enviando ? <Loader2 size={15} className="animate-spin" /> : <Send size={15} />}
             </button>
           </div>
-          <p className="mt-1 text-[11px] text-slate-400">Enter envía · Shift+Enter nueva línea · arrastra o pega capturas</p>
+          <p className="mt-1 text-[11px] text-slate-400">Ctrl+Enter envía · Enter nueva línea · arrastra o pega capturas · 😊 emojis · GIF</p>
         </div>
       </aside>
 
