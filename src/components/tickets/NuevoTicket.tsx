@@ -53,7 +53,8 @@ export default function NuevoTicket({ onCreado }: { onCreado?: (id: string) => v
   const [clienteId, setClienteId] = useState("");
   const [categoria, setCategoria] = useState<CategoriaTicket>("Soporte");
   const [urgencia, setUrgencia] = useState<Prioridad>("Media");
-  const [asignadoId, setAsignadoId] = useState("");
+  // Puede pedírselo a varias personas: se levanta un ticket por cada una.
+  const [asignados, setAsignados] = useState<string[]>([]);
   const [entrega, setEntrega] = useState(""); // vacío = según la urgencia
   const [archivos, setArchivos] = useState<File[]>([]);
   const [guardando, setGuardando] = useState(false);
@@ -66,6 +67,7 @@ export default function NuevoTicket({ onCreado }: { onCreado?: (id: string) => v
     setArchivos([]);
     setUrgencia("Media");
     setEntrega("");
+    setAsignados([]);
   }
 
   function agregar(lista: FileList | File[]) {
@@ -82,41 +84,55 @@ export default function NuevoTicket({ onCreado }: { onCreado?: (id: string) => v
     if (entrega && new Date(deInputMx(entrega)).getTime() <= Date.now())
       return avisar("La fecha de entrega ya pasó; elige una fecha y hora futura.");
     setGuardando(true);
-    const id = crypto.randomUUID();
 
-    const adjuntos: AdjuntoComentario[] = [];
-    for (const f of archivos) {
-      const ruta = `tickets/${id}/${crypto.randomUUID()}-${nombreSeguro(f.name)}`;
-      const { error } = await supabase.storage.from("adjuntos").upload(ruta, f, { contentType: f.type || undefined });
-      if (error) avisar(`No se pudo subir "${f.name}": ${error.message}`);
-      else adjuntos.push({ ruta, nombre: f.name, mime: f.type || null, tamano: f.size });
-    }
+    // Un ticket por persona (o uno sin asignar). Cada uno lleva su propia copia de los adjuntos,
+    // así borrar o editar uno no afecta a los demás.
+    const destinos: (string | null)[] = asignados.length ? asignados : [null];
+    const creados: string[] = [];
+    for (const asignado of destinos) {
+      const id = crypto.randomUUID();
+      const adjuntos: AdjuntoComentario[] = [];
+      for (const f of archivos) {
+        const ruta = `tickets/${id}/${crypto.randomUUID()}-${nombreSeguro(f.name)}`;
+        const { error } = await supabase.storage.from("adjuntos").upload(ruta, f, { contentType: f.type || undefined });
+        if (error) avisar(`No se pudo subir "${f.name}": ${error.message}`);
+        else adjuntos.push({ ruta, nombre: f.name, mime: f.type || null, tamano: f.size });
+      }
 
-    const { error } = await supabase.from("tickets").insert({
-      id,
-      titulo: titulo.trim(),
-      descripcion: descripcion.trim(),
-      cliente_id: clienteId || null,
-      categoria,
-      urgencia,
-      asignado_id: asignadoId || null,
-      solicitante_id: yo.id,
-      adjuntos,
-    });
-    if (error) {
-      setGuardando(false);
-      if (adjuntos.length) await supabase.storage.from("adjuntos").remove(adjuntos.map((a) => a.ruta));
-      return avisar(error.message);
-    }
-    // Al crear, Supabase calcula la fecha límite según la urgencia; si eligieron una exacta, se fija después.
-    if (entrega) {
-      const { error: e2 } = await supabase.from("tickets").update({ vence_at: deInputMx(entrega) }).eq("id", id);
-      if (e2) avisar(`El ticket se creó, pero no se pudo fijar la entrega: ${e2.message}`);
+      const { error } = await supabase.from("tickets").insert({
+        id,
+        titulo: titulo.trim(),
+        descripcion: descripcion.trim(),
+        cliente_id: clienteId || null,
+        categoria,
+        urgencia,
+        asignado_id: asignado,
+        solicitante_id: yo.id,
+        adjuntos,
+      });
+      if (error) {
+        if (adjuntos.length) await supabase.storage.from("adjuntos").remove(adjuntos.map((a) => a.ruta));
+        const quien = asignado ? miembros.find((m) => m.id === asignado)?.nombre : null;
+        avisar(quien ? `No se pudo levantar el ticket para ${quien}: ${error.message}` : error.message);
+        continue;
+      }
+      // Al crear, Supabase calcula la fecha límite según la urgencia; si eligieron una exacta, se fija después.
+      if (entrega) {
+        const { error: e2 } = await supabase.from("tickets").update({ vence_at: deInputMx(entrega) }).eq("id", id);
+        if (e2) avisar(`El ticket se creó, pero no se pudo fijar la entrega: ${e2.message}`);
+      }
+      creados.push(id);
     }
     setGuardando(false);
-    avisar("Ticket levantado. Te avisaremos cuando lo revisen.", "ok");
+    if (!creados.length) return;
+    avisar(
+      creados.length > 1
+        ? `Se levantaron ${creados.length} tickets (uno por persona). Te avisaremos cuando los revisen.`
+        : "Ticket levantado. Te avisaremos cuando lo revisen.",
+      "ok",
+    );
     cerrar();
-    onCreado?.(id);
+    onCreado?.(creados[0]!);
   }
 
   return (
@@ -240,11 +256,17 @@ export default function NuevoTicket({ onCreado }: { onCreado?: (id: string) => v
                 </select>
               </div>
               <div>
-                <label className="etiqueta">Pedírselo a</label>
-                <select value={asignadoId} onChange={(e) => setAsignadoId(e.target.value)} className="campo">
-                  <option value="">{esAdmin ? "Sin asignar" : "Que lo asigne un admin"}</option>
+                <label className="etiqueta">Pedírselo a {asignados.length > 0 && <span className="text-slate-400">(puedes agregar más)</span>}</label>
+                <select
+                  value=""
+                  onChange={(e) => e.target.value && setAsignados((a) => (a.includes(e.target.value) ? a : [...a, e.target.value]))}
+                  className="campo"
+                >
+                  <option value="">
+                    {asignados.length ? "+ Agregar otra persona" : esAdmin ? "Sin asignar" : "Que lo asigne un admin"}
+                  </option>
                   {miembros
-                    .filter((m) => m.activo && m.id !== yo.id)
+                    .filter((m) => m.activo && m.id !== yo.id && !asignados.includes(m.id))
                     .map((m) => (
                       <option key={m.id} value={m.id}>
                         {m.nombre}
@@ -253,6 +275,33 @@ export default function NuevoTicket({ onCreado }: { onCreado?: (id: string) => v
                 </select>
               </div>
             </div>
+
+            {asignados.length > 0 && (
+              <div className="-mt-1 mb-3 flex flex-wrap items-center gap-1.5">
+                {asignados.map((id) => {
+                  const m = miembros.find((x) => x.id === id);
+                  return (
+                    <span
+                      key={id}
+                      className="inline-flex items-center gap-1 rounded-full bg-marca-50 py-0.5 pr-1 pl-2.5 text-xs font-medium text-marca-700"
+                    >
+                      {m?.nombre ?? "—"}
+                      <button
+                        type="button"
+                        title="Quitar"
+                        onClick={() => setAsignados((a) => a.filter((x) => x !== id))}
+                        className="rounded-full p-0.5 hover:bg-marca-100"
+                      >
+                        <X size={12} />
+                      </button>
+                    </span>
+                  );
+                })}
+                {asignados.length > 1 && (
+                  <span className="text-xs text-slate-500">Se levantará un ticket para cada persona ({asignados.length}).</span>
+                )}
+              </div>
+            )}
 
             <div className="mb-4">
               <button
@@ -296,7 +345,8 @@ export default function NuevoTicket({ onCreado }: { onCreado?: (id: string) => v
                 Cancelar
               </button>
               <button disabled={!titulo.trim() || guardando} className="btn-primario">
-                {guardando && <Loader2 size={14} className="animate-spin" />} Levantar ticket
+                {guardando && <Loader2 size={14} className="animate-spin" />}
+                {asignados.length > 1 ? `Levantar ${asignados.length} tickets` : "Levantar ticket"}
               </button>
             </div>
           </form>
