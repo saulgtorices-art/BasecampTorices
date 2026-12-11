@@ -19,6 +19,8 @@ import {
 import { COLOR_ESTADO, estadoSla, estaAbierto, folio } from "./util";
 
 const esImagen = (m: string | null | undefined) => !!m && m.startsWith("image/");
+const fechaMx = (d: Date) => new Intl.DateTimeFormat("en-CA", { timeZone: "America/Mexico_City" }).format(d);
+const enDias = (n: number) => fechaMx(new Date(Date.now() + n * 86400000));
 const MAX_BYTES = 50 * 1024 * 1024;
 const MAX_ARCHIVOS = 10;
 
@@ -57,12 +59,16 @@ export default function DetalleTicket({ ticket, onCerrar }: { ticket: Ticket; on
   const [texto, setTexto] = useState("");
   const [modo, setModo] = useState<"normal" | "convertir" | "rechazar">("normal");
   const [motivo, setMotivo] = useState("");
-  const [conv, setConv] = useState({
-    cliente: ticket.cliente_id ?? "",
-    responsable: ticket.asignado_id ?? yo.id,
-    entrega: ticket.vence_at
-      ? new Intl.DateTimeFormat("en-CA", { timeZone: "America/Mexico_City" }).format(new Date(ticket.vence_at))
-      : "",
+  const vencido = sla.tono === "vencido";
+  const [conv, setConv] = useState(() => {
+    const limite = ticket.vence_at ? fechaMx(new Date(ticket.vence_at)) : "";
+    const hoy = fechaMx(new Date());
+    return {
+      cliente: ticket.cliente_id ?? "",
+      responsable: ticket.asignado_id ?? yo.id,
+      // Si el ticket ya venció, la tarea no debe nacer vencida: entrega hoy por defecto.
+      entrega: limite && limite < hoy ? hoy : limite,
+    };
   });
   const [ocupado, setOcupado] = useState(false);
   const [pendientes, setPendientes] = useState<{ archivo: File; vista: string | null }[]>([]);
@@ -425,6 +431,14 @@ export default function DetalleTicket({ ticket, onCerrar }: { ticket: Ticket; on
             {ticket.vence_at && abierto && (
               <span className="ml-1 font-normal opacity-80">· límite {formatoFechaHora(ticket.vence_at)}</span>
             )}
+            {vencido && abierto && puedeGestionar && !ticket.tarea_id && modo === "normal" && (
+              <button
+                onClick={() => setModo("convertir")}
+                className="ml-2 inline-flex items-center gap-1 rounded bg-red-600 px-2 py-0.5 text-xs font-semibold text-white hover:bg-red-700"
+              >
+                <ArrowRightCircle size={13} /> Mandar a tarea
+              </button>
+            )}
           </div>
 
           {ticket.estado === "Rechazado" && ticket.motivo_rechazo && (
@@ -472,6 +486,29 @@ export default function DetalleTicket({ ticket, onCerrar }: { ticket: Ticket; on
           {modo === "convertir" && (
             <div className="mb-4 rounded-lg border border-marca-500 bg-marca-50/40 p-3">
               <div className="mb-2 text-sm font-semibold">Convertir en tarea</div>
+              {vencido && (
+                <div className="mb-2 flex flex-wrap items-center gap-1.5 rounded-md bg-red-50 px-2 py-1.5 text-xs text-red-700">
+                  <span className="mr-1">El ticket ya venció; elige la nueva entrega de la tarea:</span>
+                  {[
+                    ["Hoy", 0],
+                    ["Mañana", 1],
+                    ["En 3 días", 3],
+                    ["En 1 semana", 7],
+                  ].map(([txt, n]) => (
+                    <button
+                      key={txt}
+                      type="button"
+                      onClick={() => setConv({ ...conv, entrega: enDias(n as number) })}
+                      className={clsx(
+                        "rounded px-1.5 py-0.5 font-semibold",
+                        conv.entrega === enDias(n as number) ? "bg-red-600 text-white" : "bg-white text-red-700 hover:bg-red-100",
+                      )}
+                    >
+                      {txt}
+                    </button>
+                  ))}
+                </div>
+              )}
               <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
                 <div>
                   <label className="etiqueta">Cliente *</label>
