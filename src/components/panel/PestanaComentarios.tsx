@@ -7,7 +7,7 @@ import { supabaseNavegador } from "@/lib/supabase/client";
 import { useDatos } from "@/components/datos/DatosProvider";
 import Avatar from "@/components/ui/Avatar";
 import EditorRico, { type EditorRicoApi } from "@/components/ui/EditorRico";
-import { CLASES_RICO, decorarHtml } from "@/lib/htmlSeguro";
+import { CLASES_RICO, decorarHtml, rutasCapturas } from "@/lib/htmlSeguro";
 import { formatoFechaHora } from "@/lib/ui";
 import type { AdjuntoComentario, ComentarioTarea, Miembro, Tarea } from "@/types/db";
 import { useFilasTarea } from "./useFilasTarea";
@@ -35,8 +35,8 @@ function escaparRegex(s: string) {
 }
 
 /** Mensaje con formato (HTML limpio) + @menciones y links. */
-function HtmlMensaje({ html, mencionados }: { html: string; mencionados: Miembro[] }) {
-  const limpio = useMemo(() => decorarHtml(html, mencionados.map((m) => m.nombre)), [html, mencionados]);
+function HtmlMensaje({ html, mencionados, urls }: { html: string; mencionados: Miembro[]; urls: Record<string, string> }) {
+  const limpio = useMemo(() => decorarHtml(html, mencionados.map((m) => m.nombre), urls), [html, mencionados, urls]);
   return <div className={clsx("text-sm break-words", CLASES_RICO)} dangerouslySetInnerHTML={{ __html: limpio }} />;
 }
 
@@ -80,6 +80,8 @@ export function PestanaComentarios({ tarea }: { tarea: Tarea }) {
   const [enviando, setEnviando] = useState(false);
   const [arrastrando, setArrastrando] = useState(false);
   const [urls, setUrls] = useState<Record<string, string>>({});
+  // Capturas ya subidas que están (o estuvieron) dentro del mensaje que se escribe.
+  const capturas = useRef(new Map<string, AdjuntoComentario>());
   const editorRef = useRef<EditorRicoApi>(null);
   const archivoRef = useRef<HTMLInputElement>(null);
   const finRef = useRef<HTMLDivElement>(null);
@@ -131,6 +133,23 @@ export function PestanaComentarios({ tarea }: { tarea: Tarea }) {
     editorRef.current?.enfocar();
   }
 
+  /** Sube una captura pegada/arrastrada al texto y devuelve su ruta. */
+  async function subirCaptura(archivo: File): Promise<string | null> {
+    if (archivo.size > MAX_BYTES) {
+      avisar(`"${archivo.name}" pesa más de 50 MB.`);
+      return null;
+    }
+    const nombre = archivo.name && archivo.name !== "image.png" ? archivo.name : `captura-${Date.now()}.png`;
+    const ruta = `${tarea.id}/comentarios/${crypto.randomUUID()}-${nombreSeguro(nombre)}`;
+    const { error } = await supabase.storage.from(BUCKET).upload(ruta, archivo, { contentType: archivo.type || undefined });
+    if (error) {
+      avisar(`No se pudo subir la captura: ${error.message}`);
+      return null;
+    }
+    capturas.current.set(ruta, { ruta, nombre, mime: archivo.type || null, tamano: archivo.size });
+    return ruta;
+  }
+
   function quitarPendiente(i: number) {
     setPendientes((p) => {
       const q = p.slice();
@@ -141,11 +160,22 @@ export function PestanaComentarios({ tarea }: { tarea: Tarea }) {
   }
 
   async function enviar() {
-    const { html, texto: limpio } = editorRef.current?.obtener() ?? { html: "", texto: "" };
-    if ((!limpio && pendientes.length === 0) || enviando) return;
+    if (enviando) return;
     setEnviando(true);
+    await editorRef.current?.esperarSubidas();
+    const { html, texto: limpio } = editorRef.current?.obtener() ?? { html: "", texto: "" };
+    if (!limpio && pendientes.length === 0) {
+      setEnviando(false);
+      return;
+    }
+    // Capturas dentro del texto: van también como adjuntos (pestaña Archivos); las que se borraron del texto se eliminan.
+    const enTexto = new Set(rutasCapturas(html));
+    const dentro = Array.from(capturas.current.values()).filter((a) => enTexto.has(a.ruta));
+    const sobran = Array.from(capturas.current.keys()).filter((r) => !enTexto.has(r));
+    if (sobran.length) await supabase.storage.from(BUCKET).remove(sobran);
+    capturas.current.clear();
 
-    const subidos: AdjuntoComentario[] = [];
+    const subidos: AdjuntoComentario[] = [...dentro];
     for (const { archivo } of pendientes) {
       const ruta = `${tarea.id}/comentarios/${crypto.randomUUID()}-${nombreSeguro(archivo.name)}`;
       const { error } = await supabase.storage
@@ -178,7 +208,10 @@ export function PestanaComentarios({ tarea }: { tarea: Tarea }) {
     setEnviando(false);
 
     if (error) {
-      if (subidos.length) await supabase.storage.from(BUCKET).remove(subidos.map((s) => s.ruta));
+      // Las capturas del texto se conservan para reintentar; los adjuntos sueltos se borran.
+      dentro.forEach((a) => capturas.current.set(a.ruta, a));
+      const sueltos = subidos.filter((s) => !enTexto.has(s.ruta));
+      if (sueltos.length) await supabase.storage.from(BUCKET).remove(sueltos.map((s) => s.ruta));
       return avisar(error.message);
     }
     editorRef.current?.limpiar();
@@ -226,6 +259,8 @@ export function PestanaComentarios({ tarea }: { tarea: Tarea }) {
       onDrop={(e) => {
         e.preventDefault();
         setArrastrando(false);
+        // Si se soltó sobre el cuadro de texto, el editor ya lo metió dentro del mensaje.
+        if ((e.target as Element).closest?.("[data-editor-rico]")) return;
         if (e.dataTransfer.files.length) agregarArchivos(e.dataTransfer.files);
       }}
     >
@@ -255,7 +290,8 @@ export function PestanaComentarios({ tarea }: { tarea: Tarea }) {
             !c.respuesta_a;
           const citado = c.respuesta_a ? porId.get(c.respuesta_a) : null;
           const mencionados = (c.menciones ?? []).map((id) => miembroPorId.get(id)).filter(Boolean) as Miembro[];
-          const imagenes = (c.adjuntos ?? []).filter((a) => esImagen(a.mime));
+          const enLinea = new Set(c.texto_html ? rutasCapturas(c.texto_html) : []);
+          const imagenes = (c.adjuntos ?? []).filter((a) => esImagen(a.mime) && !enLinea.has(a.ruta));
           const otros = (c.adjuntos ?? []).filter((a) => !esImagen(a.mime));
 
           return (
@@ -330,7 +366,7 @@ export function PestanaComentarios({ tarea }: { tarea: Tarea }) {
                   ))}
 
                   {c.texto_html ? (
-                    <HtmlMensaje html={c.texto_html} mencionados={mencionados} />
+                    <HtmlMensaje html={c.texto_html} mencionados={mencionados} urls={urls} />
                   ) : (
                     c.texto && <TextoMensaje texto={c.texto} mencionados={mencionados} />
                   )}
@@ -410,6 +446,7 @@ export function PestanaComentarios({ tarea }: { tarea: Tarea }) {
           placeholder="Escribe un mensaje… @ para mencionar · pega capturas con Ctrl+V"
           onEnviar={enviar}
           onArchivos={agregarArchivos}
+          onImagen={subirCaptura}
           onCambio={setVacio}
           accionesIzquierda={
             <>
@@ -445,7 +482,7 @@ export function PestanaComentarios({ tarea }: { tarea: Tarea }) {
             </button>
           }
         />
-        <p className="mt-1 text-[11px] text-slate-400">Ctrl+Enter envía · Enter nueva línea · Aa muestra/oculta el formato · puedes pegar tablas</p>
+        <p className="mt-1 text-[11px] text-slate-400">Ctrl+Enter envía · Enter nueva línea · las capturas que pegues o arrastres quedan dentro del mensaje · Aa formato</p>
       </div>
     </div>
   );
