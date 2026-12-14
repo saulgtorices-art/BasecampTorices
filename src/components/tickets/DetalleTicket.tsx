@@ -9,6 +9,8 @@ import Avatar from "@/components/ui/Avatar";
 import EmojiPicker from "@/components/ui/EmojiPicker";
 import GifPicker, { type Gif } from "@/components/ui/GifPicker";
 import { esUrlGif } from "@/lib/htmlSeguro";
+import { idsMencionados, useMencionesTextarea } from "@/components/ui/useMencionesTextarea";
+import { TextoMensaje } from "@/components/panel/PestanaComentarios";
 import { COLOR_ESTATUS, COLOR_PRIORIDAD, formatoFechaHora } from "@/lib/ui";
 import {
   CATEGORIAS_TICKET,
@@ -16,6 +18,7 @@ import {
   type AdjuntoComentario,
   type CategoriaTicket,
   type ComentarioTicket,
+  type Miembro,
   type Prioridad,
   type Ticket,
 } from "@/types/db";
@@ -111,6 +114,9 @@ export default function DetalleTicket({ ticket, onCerrar }: { ticket: Ticket; on
 
   // Edición de mensajes
   const [editMsg, setEditMsg] = useState<{ id: string; texto: string } | null>(null);
+
+  // @menciones en el cuadro de mensaje
+  const mencion = useMencionesTextarea({ ref: textoRef, texto, setTexto, miembros });
 
   // Evidencias
   useEffect(() => {
@@ -322,7 +328,7 @@ export default function DetalleTicket({ ticket, onCerrar }: { ticket: Ticket; on
     const t = editMsg.texto.trim();
     const original = comentarios.find((c) => c.id === editMsg.id);
     if (!t && !original?.adjuntos?.length) return avisar("El mensaje no puede quedar vacío.");
-    const { error } = await supabase.from("comentarios_ticket").update({ texto: t }).eq("id", editMsg.id);
+    const { error } = await supabase.from("comentarios_ticket").update({ texto: t, menciones: idsMencionados(t, miembros) }).eq("id", editMsg.id);
     if (error) return avisar(error.message);
     setEditMsg(null);
   }
@@ -378,7 +384,7 @@ export default function DetalleTicket({ ticket, onCerrar }: { ticket: Ticket; on
 
     const { error } = await supabase
       .from("comentarios_ticket")
-      .insert({ ticket_id: ticket.id, miembro_id: yo.id, texto: t, adjuntos: subidos });
+      .insert({ ticket_id: ticket.id, miembro_id: yo.id, texto: t, adjuntos: subidos, menciones: idsMencionados(t, miembros) });
     setEnviando(false);
     if (error) {
       if (subidos.length) await supabase.storage.from("adjuntos").remove(subidos.map((s) => s.ruta));
@@ -993,7 +999,10 @@ export default function DetalleTicket({ ticket, onCerrar }: { ticket: Ticket; on
                           className="my-1 max-h-48 max-w-full rounded-lg"
                         />
                       ) : (
-                        <p className="text-sm whitespace-pre-wrap break-words">{c.texto}</p>
+                        <TextoMensaje
+                          texto={c.texto}
+                          mencionados={(c.menciones ?? []).map((id) => miembroPorId.get(id)).filter(Boolean) as Miembro[]}
+                        />
                       ))
                     )}
                   </div>
@@ -1032,6 +1041,7 @@ export default function DetalleTicket({ ticket, onCerrar }: { ticket: Ticket; on
             {selector === "gif" && (
               <GifPicker className="absolute bottom-full left-0 mb-1" onElegir={enviarGif} onCerrar={() => setSelector(null)} />
             )}
+            {mencion.lista}
             <button
               title="Adjuntar captura o archivo"
               onClick={() => archivoRef.current?.click()}
@@ -1080,22 +1090,29 @@ export default function DetalleTicket({ ticket, onCerrar }: { ticket: Ticket; on
                 }
               }}
               value={texto}
-              onChange={(e) => setTexto(e.target.value)}
+              onChange={(e) => {
+                setTexto(e.target.value);
+                mencion.detectar(e.target.value);
+              }}
+              onClick={() => mencion.detectar()}
+              onBlur={() => setTimeout(mencion.cerrar, 150)}
+              onKeyUp={(e) => e.key.startsWith("Arrow") && e.key !== "ArrowUp" && e.key !== "ArrowDown" && mencion.detectar()}
               onKeyDown={(e) => {
+                if (mencion.teclas(e)) return;
                 // Enter = nueva línea; Ctrl/Cmd+Enter envía (igual que en las tareas).
                 if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.nativeEvent.isComposing) {
                   e.preventDefault();
                   comentar();
                 }
               }}
-              placeholder="Escribe un mensaje… · pega capturas con Ctrl+V"
+              placeholder="Escribe un mensaje… · @ para mencionar · pega capturas con Ctrl+V"
               className="campo resize-none"
             />
             <button onClick={comentar} disabled={(!texto.trim() && pendientes.length === 0) || enviando} className="btn-primario">
               {enviando ? <Loader2 size={15} className="animate-spin" /> : <Send size={15} />}
             </button>
           </div>
-          <p className="mt-1 text-[11px] text-slate-400">Ctrl+Enter envía · Enter nueva línea · arrastra o pega capturas · 😊 emojis · GIF</p>
+          <p className="mt-1 text-[11px] text-slate-400">Ctrl+Enter envía · Enter nueva línea · @ menciona · arrastra o pega capturas · 😊 emojis · GIF</p>
         </div>
       </aside>
 
