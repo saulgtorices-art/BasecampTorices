@@ -203,6 +203,8 @@ export interface ComentarioTicket {
   miembro_id: string | null;
   texto: string;
   adjuntos: AdjuntoComentario[];
+  /** IDs de los miembros @mencionados en el mensaje. */
+  menciones?: string[];
   editado_at: string | null;
   created_at: string;
 }
