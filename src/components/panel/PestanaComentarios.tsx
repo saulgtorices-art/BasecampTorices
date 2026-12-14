@@ -41,7 +41,7 @@ function HtmlMensaje({ html, mencionados, urls }: { html: string; mencionados: M
 }
 
 /** Pinta @menciones resaltadas y links clicables. */
-function TextoMensaje({ texto, mencionados }: { texto: string; mencionados: Miembro[] }) {
+export function TextoMensaje({ texto, mencionados }: { texto: string; mencionados: Miembro[] }) {
   const partes = useMemo(() => {
     const nombres = mencionados.map((m) => escaparRegex("@" + m.nombre));
     const patron = new RegExp(`(${[...nombres, "https?://[^\\s]+"].join("|")})`, "g");
