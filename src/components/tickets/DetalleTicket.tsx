@@ -210,6 +210,14 @@ export default function DetalleTicket({ ticket, onCerrar }: { ticket: Ticket; on
     if (data) abrirTarea(data as string);
   }
 
+  /** Cierra el ticket como resuelto, sin necesidad de convertirlo en tarea. */
+  async function cerrarTicket() {
+    setOcupado(true);
+    const ok = await actualizar({ estado: "Resuelto" });
+    setOcupado(false);
+    if (ok) avisar(`${folio(ticket.numero)} quedó resuelto`, "ok");
+  }
+
   async function rechazar() {
     if (!motivo.trim()) return avisar("Escribe el motivo para que quien lo pidió sepa por qué.");
     setOcupado(true);
@@ -518,11 +526,9 @@ export default function DetalleTicket({ ticket, onCerrar }: { ticket: Ticket; on
                   <Ban size={15} /> Rechazar
                 </button>
               )}
-              {ticket.tarea_id && ticket.estado !== "Resuelto" && (
-                <button onClick={() => actualizar({ estado: "Resuelto" })} className="btn-secundario">
-                  <CheckCircle2 size={15} /> Marcar resuelto
-                </button>
-              )}
+              <button onClick={cerrarTicket} disabled={ocupado} className="btn-secundario">
+                <CheckCircle2 size={15} /> {ticket.tarea_id ? "Marcar resuelto" : "Cerrar ticket"}
+              </button>
             </div>
           )}
           {abierto && !ticket.asignado_id && !soySolicitante && modo === "normal" && (
