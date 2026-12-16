@@ -76,6 +76,8 @@ export default function DetalleTicket({ ticket, onCerrar }: { ticket: Ticket; on
   const soySolicitante = ticket.solicitante_id === yo.id;
   const puedeGestionar = esAdmin || soyAsignado;
   const abierto = estaAbierto(ticket);
+  // Reasigna un admin, o quien pidió el ticket mientras no sea ya una tarea.
+  const puedeReasignar = abierto && (esAdmin || (soySolicitante && !ticket.tarea_id));
   const tarea = ticket.tarea_id ? tareas.find((t) => t.id === ticket.tarea_id) : null;
   const sla = estadoSla(ticket);
 
@@ -670,7 +672,7 @@ export default function DetalleTicket({ ticket, onCerrar }: { ticket: Ticket; on
 
             <dt className="text-slate-500">Asignado a</dt>
             <dd>
-              {esAdmin && abierto ? (
+              {puedeReasignar ? (
                 <select
                   value={ticket.asignado_id ?? ""}
                   onChange={(e) => actualizar({ asignado_id: e.target.value || null })}
